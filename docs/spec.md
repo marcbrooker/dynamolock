@@ -19,9 +19,9 @@ Rust:
 | Spec | this file | properties P1-P10, assumptions A1-A10, the protocol |
 | Decision core | `internal/core` | sans-IO Go: `Step(cfg, me, state, event, now, nonce) -> (state, command)` |
 | Core in Lean | `verification/goose` | the core translated by Goose (Perennial, Lean branch), with Hoare-triple proofs |
-| Workload | `internal/sim` | a self-checking workload (SCW) run as a deterministic simulation |
-| Protocol model | `verification/veil` | Veil model of clients, a linearizable store, real time and faults |
-| Refinement | `verification/refinement` | the core's step function implements the Veil model's client |
+| Workload | `sim_test.go`, `internal/sim` | a self-checking workload (SCW) run as a seeded simulation (`docs/simulation.md`) |
+| Protocol model | `verification/veil` | Veil model of sessions, a linearizable store, real time and faults (`docs/veil-model.md`) |
+| Refinement | not yet done | the core's step function implements the Veil model's session |
 
 Layer tags used below: **G** is a Lean proof about the Goose translation of
 the Go core, **V** is the Veil model (model checks and inductive

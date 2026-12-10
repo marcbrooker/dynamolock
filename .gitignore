@@ -1,2 +1,4 @@
 local-dynamodb
 dynamodb_local_latest.zip
+/target
+__pycache__/
