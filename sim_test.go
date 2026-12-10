@@ -38,13 +38,16 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"cirello.io/dynamolock/v5/internal/sim"
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
 )
 
 // simParams is one run's configuration.
@@ -76,6 +79,8 @@ func defaultSimParams() simParams {
 			MaxLatency:   20 * time.Millisecond,
 			LateProb:     0.05,
 			LateBy:       2 * time.Second,
+			SlowAnswer:   0.3,
+			SlowAnswerBy: 250 * time.Millisecond,
 			LoseRequest:  0.05,
 			LoseResponse: 0.05,
 			Duplicate:    0.05,
@@ -139,7 +144,13 @@ func runWorkload(t *testing.T, seed uint64, p simParams) []string {
 func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key string, p simParams, end time.Time) {
 	for time.Now().Before(end) {
 		conn := store.Connect()
-		drift := 1 + float64(int64(rng.Uint64N(2*p.driftPPM+1))-int64(p.driftPPM))/1e6
+		// Half the clients run at the extreme of the drift bound, since
+		// the margins P1 depends on are tightest there.
+		d := int64(rng.Uint64N(2*p.driftPPM+1)) - int64(p.driftPPM)
+		if rng.IntN(2) == 0 {
+			d = int64(p.driftPPM) * (2*int64(rng.IntN(2)) - 1)
+		}
+		drift := 1 + float64(d)/1e6
 		origin := time.Now()
 		clk := func() time.Duration { return time.Duration(float64(time.Since(origin)) * drift) }
 		nonceRng := rand.New(rand.NewPCG(rng.Uint64(), rng.Uint64()))
@@ -149,8 +160,14 @@ func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key 
 			defer nmu.Unlock()
 			return nonceRng.Uint64() >> 1
 		}
+		// A short heartbeat also makes a waiter poll often, so that it
+		// sees a renewal soon after it lands.
+		heartbeat := p.heartbeat
+		if rng.IntN(2) == 0 {
+			heartbeat = p.heartbeat / 10
+		}
 		c, err := New(conn, "locks",
-			WithLeaseDuration(p.lease), WithHeartbeatPeriod(p.heartbeat),
+			WithLeaseDuration(p.lease), WithHeartbeatPeriod(heartbeat),
 			WithMaxPause(p.pause), WithMaxClockRateError(p.ppm),
 			withClock(clk, 1+rng.Uint64N(1<<62), nonce))
 		if err != nil {
@@ -202,12 +219,17 @@ func simSession(c *Client, conn *sim.Conn, rng *rand.Rand, log *simLog, key stri
 	for time.Now().Before(hold) && time.Now().Before(crashAt) {
 		if !l.IsExpired() {
 			// Act within the pause bound of the check (A3).
-			time.Sleep(time.Duration(rng.Int64N(int64(p.actPause) + 1)))
+			// Often the longest pause the bound allows.
+			pause := time.Duration(rng.Int64N(int64(p.actPause) + 1))
+			if rng.IntN(2) == 0 {
+				pause = p.actPause
+			}
+			time.Sleep(pause)
 			log.mu.Lock()
 			log.actions = append(log.actions, action{owner: c.owner, fence: fence, at: time.Now()})
 			log.mu.Unlock()
 		}
-		if rng.IntN(40) == 0 {
+		if rng.IntN(10) == 0 {
 			// A partition: heartbeats fail while the client keeps acting
 			// on its own clock's judgement of the lease.
 			conn.Cut(time.Duration(rng.Int64N(int64(2 * p.lease))))
@@ -226,7 +248,7 @@ func simSession(c *Client, conn *sim.Conn, rng *rand.Rand, log *simLog, key stri
 		if l.isEnded() {
 			return
 		}
-		time.Sleep(time.Duration(rng.Int64N(int64(300 * time.Millisecond))))
+		time.Sleep(time.Duration(rng.Int64N(int64(50 * time.Millisecond))))
 	}
 	if time.Now().Before(crashAt) && rng.IntN(4) != 0 {
 		_, _ = c.ReleaseLock(context.Background(), l)
@@ -341,4 +363,49 @@ func TestSelfCheckingWorkloadCatchesBrokenAssumptions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// denyPuts fails every PutItem with a fatal error once deny is set.
+type denyPuts struct {
+	DynamoDBClient
+	deny atomic.Bool
+}
+
+func (d *denyPuts) PutItem(ctx context.Context, in *dynamodb.PutItemInput, fns ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	if d.deny.Load() {
+		return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "denied"}
+	}
+	return d.DynamoDBClient.PutItem(ctx, in, fns...)
+}
+
+// A session that ended on a fatal error stops being held at once, though
+// its hold window has not run out: IsExpired must report it.
+func TestIsExpiredAfterFatalHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := sim.NewStore(1, "locks", "key", sim.Faults{})
+		d := &denyPuts{DynamoDBClient: store.Connect()}
+		origin := time.Now()
+		c, err := New(d, "locks", WithLeaseDuration(3*time.Second), WithHeartbeatPeriod(time.Second),
+			withClock(func() time.Duration { return time.Since(origin) }, 1, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := c.AcquireLock(context.Background(), "k")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if l.IsExpired() {
+			t.Fatal("expired right after acquiring")
+		}
+		d.deny.Store(true)
+		time.Sleep(1100 * time.Millisecond) // past the first heartbeat, inside the hold window
+		if !l.isEnded() {
+			t.Fatal("the session did not end on a fatal error")
+		}
+		if !l.IsExpired() {
+			t.Error("IsExpired is false for a session that ended")
+		}
+		_ = c.Close(context.Background())
+		store.Drain()
+	})
 }

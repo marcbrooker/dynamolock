@@ -52,6 +52,8 @@ type Faults struct {
 	MaxLatency   time.Duration // each way, uniform in [0, MaxLatency]
 	LateProb     float64       // the request is delayed by up to LateBy more
 	LateBy       time.Duration
+	SlowAnswer   float64 // the answer is delayed by up to SlowAnswerBy more
+	SlowAnswerBy time.Duration
 	LoseRequest  float64 // never applied
 	LoseResponse float64 // applied, answer lost
 	Duplicate    float64 // applied twice; the client sees the second answer
@@ -330,6 +332,9 @@ func (c *Conn) plan(op string, write bool) plan {
 	c.mu.Unlock()
 	if s.coin(f.LateProb) {
 		p.there += s.latency(f.LateBy)
+	}
+	if s.coin(f.SlowAnswer) {
+		p.back += s.latency(f.SlowAnswerBy)
 	}
 	p.lose = cut || s.coin(f.LoseRequest)
 	p.loseAnswer = s.coin(f.LoseResponse)
