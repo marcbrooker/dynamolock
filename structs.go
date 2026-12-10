@@ -34,23 +34,7 @@ type acquireLockOptions struct {
 	sessionMonitor              *sessionMonitor
 }
 
-type getLockOptions struct {
-	partitionKeyName                  string
-	deleteLockOnRelease               bool
-	millisecondsToWait                time.Duration
-	refreshPeriodDuration             time.Duration
-	lockTryingToBeAcquired            *Lock
-	alreadySleptOnceForOneLeasePeriod bool
-	sessionMonitor                    *sessionMonitor
-	start                             time.Time
-	replaceData                       bool
-	data                              []byte
-	additionalAttributes              map[string]types.AttributeValue
-	failIfLocked                      bool
-}
-
 type releaseLockOptions struct {
-	lockItem   *Lock
 	deleteLock bool
 	data       []byte
 }

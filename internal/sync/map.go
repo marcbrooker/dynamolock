@@ -43,3 +43,12 @@ func (m *Map[K, V]) Load(key K) (value V, ok bool) {
 	}
 	return value, ok
 }
+
+func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
+	v, loaded := m.syncmap.LoadOrStore(key, value)
+	return v.(V), loaded
+}
+
+func (m *Map[K, V]) CompareAndDelete(key K, old V) (deleted bool) {
+	return m.syncmap.CompareAndDelete(key, old)
+}

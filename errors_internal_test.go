@@ -18,11 +18,8 @@ package dynamolock
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 func TestLockNotGrantedError(t *testing.T) {
@@ -54,26 +51,4 @@ func TestLockNotGrantedError(t *testing.T) {
 			t.Fatal("age information lost along the way")
 		}
 	})
-}
-
-func TestParseDynamoDBError(t *testing.T) {
-	t.Parallel()
-
-	vanilla := errors.New("root error")
-	if err := parseDynamoDBError(vanilla, ""); !errors.Is(err, vanilla) {
-		t.Error("wrong error wrapping (vanilla):", err)
-	}
-	errAWS := fmt.Errorf("envelope: %w", &types.ConditionalCheckFailedException{Message: new("conditional check failed")})
-	err := parseDynamoDBError(errAWS, "")
-	if !isLockNotGrantedError(err) {
-		t.Error("wrong error wrapping (awserr):", err)
-	}
-}
-
-func isLockNotGrantedError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var errLockNotGranted *LockNotGrantedError
-	return errors.As(err, &errLockNotGranted)
 }

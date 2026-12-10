@@ -53,7 +53,7 @@ func TestSessionMonitorRaceCondition(t *testing.T) {
 	)
 
 	data := []byte("some content a")
-	_, err = c.AcquireLock(context.Background(), "uhura",
+	_, err = c.AcquireLock(context.Background(), "uhura-race",
 		dynamolock.WithData(data),
 		dynamolock.ReplaceData(),
 		dynamolock.WithSessionMonitor(500*time.Millisecond, func() {}),

@@ -19,12 +19,7 @@ package dynamolock
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 )
 
 // SendHeartbeatOption allows to proceed with Lock content changes in the
@@ -32,10 +27,8 @@ import (
 type SendHeartbeatOption func(*sendHeartbeatOptions)
 
 type sendHeartbeatOptions struct {
-	lockItem       *Lock
 	data           []byte
 	deleteData     bool
-	retries        int
 	retriesWait    time.Duration
 	matchOwnerOnly bool
 }
@@ -55,142 +48,54 @@ func ReplaceHeartbeatData(data []byte) SendHeartbeatOption {
 	}
 }
 
-// HeartbeatRetries helps dealing with transient errors.
+// HeartbeatRetries sets the wait between the reads that resolve a heartbeat
+// whose outcome is unknown (docs/spec.md 3.4). The heartbeat is resolved
+// until it is known to have landed or not, or the lease runs out; retries is
+// ignored.
 func HeartbeatRetries(retries int, wait time.Duration) SendHeartbeatOption {
+	_ = retries
 	return func(o *sendHeartbeatOptions) {
-		o.retries = retries
 		o.retriesWait = wait
 	}
 }
 
-// UnsafeMatchOwnerOnly helps dealing with network transient errors by relying
-// by expanding the heartbeat scope to include the lock owner. If lock owner is
-// globally unique, then this feature is safe to use.
+// UnsafeMatchOwnerOnly is not supported: a heartbeat conditioned on the owner
+// alone could renew another session's record (docs/spec.md P4).
+// SendHeartbeat returns ErrUnsafeMatchOwnerOnly.
 func UnsafeMatchOwnerOnly() SendHeartbeatOption {
 	return func(o *sendHeartbeatOptions) {
 		o.matchOwnerOnly = true
 	}
 }
 
-// SendHeartbeat indicates that the given lock is still being worked on. If
-// using WithHeartbeatPeriod > 0 when setting up this object, then this method
-// is unnecessary, because the background thread will be periodically calling it
-// and sending heartbeats. However, if WithHeartbeatPeriod = 0, then this method
-// must be called to instruct DynamoDB that the lock should not be expired. The
-// given context is passed down to the underlying DynamoDB call.
+// SendHeartbeat renews the given lock. If the client heartbeats (a heartbeat
+// period above zero), this method is unnecessary; with DisableHeartbeat it
+// must be called within the hold window to keep the lock. It returns a
+// *LockNotGrantedError if the lock was lost. The given context is passed down
+// to the underlying dynamoDB calls.
 func (c *Client) SendHeartbeat(ctx context.Context, lockItem *Lock, opts ...SendHeartbeatOption) error {
 	if c.isClosed() {
 		return ErrClientClosed
 	}
-	sho := &sendHeartbeatOptions{
-		lockItem: lockItem,
-	}
+	sho := &sendHeartbeatOptions{retriesWait: defaultRetryWait}
 	for _, opt := range opts {
 		opt(sho)
 	}
-	lockItem.semaphore.Lock()
-	defer lockItem.semaphore.Unlock()
-	currentRVN := lockItem.recordVersionNumber
-	if currentRVN == "" {
+	if sho.matchOwnerOnly {
+		return ErrUnsafeMatchOwnerOnly
+	}
+	if lockItem == nil || lockItem.client == nil || lockItem.readOnly {
 		return ErrReadOnlyLockHeartbeat
 	}
-	targetRVN := c.generateRecordVersionNumber()
-	err := c.sendHeartbeat(ctx, sho, currentRVN, targetRVN)
-	if errors.Is(err, ctx.Err()) {
-		return ctx.Err()
-	} else if err != nil {
-		err = c.retryHeartbeat(ctx, err, sho, currentRVN, targetRVN)
-		err = parseDynamoDBError(err, "already acquired lock, stopping heartbeats")
-		if errors.As(err, new(*LockNotGrantedError)) {
-			c.locks.Delete(lockItem.uniqueIdentifier())
-		}
+	if lockItem.client != c {
+		return ErrOwnerMismatched
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return nil
-}
-
-func (c *Client) sendHeartbeat(
-	ctx context.Context,
-	options *sendHeartbeatOptions,
-	currentRecordVersionNumber, targetRecordVersionNumber string,
-) error {
-	leaseDuration := c.leaseDuration
-	lockItem := options.lockItem
-
-	if lockItem.isExpired() || lockItem.ownerName != c.ownerName || lockItem.isReleased {
+	rep := lockItem.request(ctx, lockRequest{heartbeat: sho})
+	if errors.Is(rep.err, ErrLockAlreadyReleased) {
 		return &LockNotGrantedError{msg: "cannot send heartbeat because lock is not granted"}
 	}
-
-	cond := unsafeOwnershipLockCondition(
-		c.partitionKeyName,
-		currentRecordVersionNumber,
-		lockItem.ownerName,
-		options.matchOwnerOnly,
-	)
-	update := expression.
-		Set(leaseDurationAttr, expression.Value(leaseDuration.String())).
-		Set(rvnAttr, expression.Value(targetRecordVersionNumber))
-
-	if options.deleteData {
-		update.Remove(dataAttr)
-	} else if len(options.data) > 0 {
-		update.Set(dataAttr, expression.Value(options.data))
-	}
-	updateExpr, _ := expression.NewBuilder().WithCondition(cond).WithUpdate(update).Build()
-
-	updateItemInput := &dynamodb.UpdateItemInput{
-		TableName:                 aws.String(c.tableName),
-		Key:                       c.getItemKeys(lockItem),
-		ConditionExpression:       updateExpr.Condition(),
-		UpdateExpression:          updateExpr.Update(),
-		ExpressionAttributeNames:  updateExpr.Names(),
-		ExpressionAttributeValues: updateExpr.Values(),
-	}
-
-	lastUpdateOfLock := time.Now()
-
-	_, err := c.dynamoDB.UpdateItem(ctx, updateItemInput)
-	if err != nil {
-		return err
-	}
-
-	lockItem.updateRVN(targetRecordVersionNumber, lastUpdateOfLock, leaseDuration)
-	return nil
-}
-
-func (c *Client) retryHeartbeat(
-	ctx context.Context,
-	errHeartbeat error,
-	sho *sendHeartbeatOptions,
-	currentRecordVersionNumber, targetRecordVersionNumber string,
-) error {
-	lockItem := sho.lockItem
-	rvn := currentRecordVersionNumber
-	for i := range sho.retries {
-		c.logger.Println(ctx, "retrying heartbeat... attempt", i)
-		storedLock, err := c.getLockFromDynamoDB(ctx, getLockOptions{partitionKeyName: lockItem.uniqueIdentifier()})
-		if err != nil {
-			return fmt.Errorf("cannot load lock for heartbeat retry: %w", err)
-		}
-		lostLock := storedLock.recordVersionNumber != currentRecordVersionNumber &&
-			storedLock.recordVersionNumber != targetRecordVersionNumber
-		if lostLock {
-			return &LockNotGrantedError{msg: "lock lost during heartbeat"}
-		}
-		inconsistentWriteDetected := storedLock.recordVersionNumber == targetRecordVersionNumber
-		if inconsistentWriteDetected {
-			rvn = targetRecordVersionNumber
-		}
-		errHeartbeat = c.sendHeartbeat(ctx, sho, rvn, targetRecordVersionNumber)
-		if errHeartbeat == nil {
-			break
-		}
-		c.logger.Println(ctx, "hearbeat retry, attempt", i, ", waiting", sho.retriesWait, "before next attempt")
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(sho.retriesWait):
-		}
-	}
-	return errHeartbeat
+	return rep.err
 }

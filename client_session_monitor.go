@@ -23,6 +23,26 @@ type sessionMonitor struct {
 	callback func()
 }
 
-func (s *sessionMonitor) timeUntilLeaseEntersDangerZone(lastAbsoluteTime time.Time) time.Duration {
-	return time.Until(lastAbsoluteTime.Add(s.safeTime))
+// monitor runs the session monitor's callback once at most safeTime of the
+// hold window remains, unless the lease has already lapsed or the session
+// ended.
+func (l *Lock) monitor() {
+	for {
+		left, ok := l.remainingHold()
+		if !ok {
+			return
+		}
+		wait := left - l.sessionMonitor.safeTime
+		if wait <= 0 {
+			go l.sessionMonitor.callback()
+			return
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-l.done:
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
 }

@@ -124,7 +124,7 @@ func TestSortKeyClientBasicFlow(t *testing.T) {
 		t.Fatal("expected to fail to grab the lock")
 	}
 
-	_, _ = c.ReleaseLock(context.Background(), lockedItem, dynamolock.WithDeleteLock(true))
+	_, _ = c.ReleaseLock(context.Background(), lockedItem2)
 
 	lockedItem3, err := c2.AcquireLock(context.Background(), "spock",
 		dynamolock.WithData(data3),
@@ -290,64 +290,6 @@ func TestSortKeyReadLockContentAfterRelease(t *testing.T) {
 	}
 }
 
-func TestSortKeyReadLockContentAfterDeleteOnRelease(t *testing.T) {
-	t.Parallel()
-	svc := dynamodb.NewFromConfig(defaultConfig(t))
-	c, err := dynamolock.New(svc,
-		sortKeyTable,
-		dynamolock.WithLeaseDuration(3*time.Second),
-		dynamolock.WithHeartbeatPeriod(1*time.Second),
-		dynamolock.WithOwnerName("TestSortKeyReadLockContentAfterDeleteOnRelease#1"),
-		dynamolock.WithPartitionKeyName("key"),
-		dynamolock.WithSortKey("sortkey", "sortvalue"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c.Close(context.Background()) }()
-
-	t.Log("ensuring table exists")
-	_, _ = createSortKeyTable(t, c)
-
-	data := []byte("some content for uhura")
-	lockedItem, err := c.AcquireLock(context.Background(), "uhura",
-		dynamolock.WithData(data),
-		dynamolock.ReplaceData(),
-		dynamolock.WithDeleteLockOnRelease(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Log("lock content:", string(lockedItem.Data()))
-	if got := string(lockedItem.Data()); string(data) != got {
-		t.Error("losing information inside lock storage, wanted:", string(data), " got:", got)
-	}
-	_ = lockedItem.Close(context.Background())
-
-	c2, err := dynamolock.New(svc,
-		sortKeyTable,
-		dynamolock.WithLeaseDuration(3*time.Second),
-		dynamolock.WithHeartbeatPeriod(1*time.Second),
-		dynamolock.WithOwnerName("TestSortKeyReadLockContentAfterDeleteOnRelease#2"),
-		dynamolock.WithSortKey("sortkey", "sortvalue"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	lockItemRead, err := c2.Get(context.Background(), "uhura")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = c2.Close(context.Background()) }()
-
-	t.Log("reading someone else's lock:", string(lockItemRead.Data()))
-	if got := string(lockItemRead.Data()); got != "" {
-		t.Error("keeping information inside lock storage, wanted empty got:", got)
-	}
-}
-
 func TestSortKeyInvalidLeaseHeartbeatRation(t *testing.T) {
 	t.Parallel()
 	svc := dynamodb.NewFromConfig(defaultConfig(t))
@@ -468,52 +410,6 @@ func TestSortKeyClientWithAdditionalAttributes(t *testing.T) {
 			t.Error("corrupted attribute set")
 		}
 	})
-}
-
-func TestSortKeyDeleteLockOnRelease(t *testing.T) {
-	t.Parallel()
-	svc := dynamodb.NewFromConfig(defaultConfig(t))
-	c, err := dynamolock.New(svc,
-		sortKeyTable,
-		dynamolock.WithLeaseDuration(3*time.Second),
-		dynamolock.WithHeartbeatPeriod(1*time.Second),
-		dynamolock.WithOwnerName("TestDeleteLockOnRelease#1"),
-		dynamolock.WithPartitionKeyName("key"),
-		dynamolock.WithSortKey("sortkey", "sortvalue"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Log("ensuring table exists")
-	_, _ = createSortKeyTable(t, c)
-
-	const lockName = "delete-lock-on-release"
-	data := []byte("some content a")
-	lockedItem, err := c.AcquireLock(
-		context.Background(),
-		lockName,
-		dynamolock.WithData(data),
-		dynamolock.ReplaceData(),
-		dynamolock.WithDeleteLockOnRelease(),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	t.Log("lock content:", string(lockedItem.Data()))
-	if got := string(lockedItem.Data()); string(data) != got {
-		t.Error("losing information inside lock storage, wanted:", string(data), " got:", got)
-	}
-	_ = lockedItem.Close(context.Background())
-
-	releasedLock, err := c.Get(context.Background(), lockName)
-	if err != nil {
-		t.Fatal("cannot load lock from the database:", err)
-	}
-	if !releasedLock.IsExpired() {
-		t.Fatal("non-existent locks should always returned as released")
-	}
 }
 
 func TestSortKeyCustomRefreshPeriod(t *testing.T) {
@@ -796,11 +692,11 @@ func TestSortKeyHeartbeatLoss(t *testing.T) {
 	}
 	defer func() { _ = lockItem2.Close(context.Background()) }()
 
-	rvn1 := lockItem2.RVN()
+	rvn1 := lockItem2.Version()
 	time.Sleep(heartbeatPeriod + 1*time.Second)
-	rvn2 := lockItem2.RVN()
+	rvn2 := lockItem2.Version()
 
-	t.Log("RVNs", rvn1, rvn2)
+	t.Log("versions", rvn1, rvn2)
 	if rvn1 == rvn2 {
 		t.Fatal("is the heartbeat running?")
 	}

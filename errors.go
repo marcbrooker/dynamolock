@@ -20,8 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"time"
-
-	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // ErrReadOnlyLockHeartbeat indicates that the given *Lock is not really a lock,
@@ -31,6 +29,23 @@ var ErrReadOnlyLockHeartbeat = errors.New("cannot send heartbeats to a read-only
 // ErrClientClosed reports the client cannot be used because it is already
 // closed.
 var ErrClientClosed = errors.New("client already closed")
+
+// ErrInvalidConfig reports a configuration New rejects (docs/spec.md
+// section 4).
+var ErrInvalidConfig = errors.New("dynamolock: invalid configuration")
+
+// ErrDeleteUnsupported reports a request to delete a lock item, which would
+// restart its version and break the fencing token (docs/spec.md 1.2).
+var ErrDeleteUnsupported = errors.New("dynamolock: deleting lock items is not supported")
+
+// ErrUnsafeMatchOwnerOnly reports a heartbeat conditioned on the owner alone,
+// which is not supported (docs/spec.md P4).
+var ErrUnsafeMatchOwnerOnly = errors.New("dynamolock: UnsafeMatchOwnerOnly is not supported")
+
+// ErrNotReleased reports a release that waited for an unresolved heartbeat
+// until the lease ran out: nothing was written, and the lock expires on its
+// own.
+var ErrNotReleased = errors.New("dynamolock: release not written; the lock expires on its own")
 
 // TimeoutError indicates that the dynamolock gave up acquiring the lock. It
 // holds the length of the attempt that resulted in the error.
@@ -62,12 +77,15 @@ func (e *LockNotGrantedError) Unwrap() error {
 	return e.cause
 }
 
-func parseDynamoDBError(err error, msg string) error {
-	if conditionalCheckFailedException, ok := errors.AsType[*types.ConditionalCheckFailedException](err); ok {
-		return &LockNotGrantedError{
-			msg:   msg,
-			cause: conditionalCheckFailedException,
-		}
-	}
-	return err
+// LeaseMismatchError reports a lock item whose lease is longer than this
+// client's: waiting this client's lease could take the lock while its holder
+// still trusts it (docs/spec.md 3.1, A2).
+type LeaseMismatchError struct {
+	RecordMs     uint64
+	ConfiguredMs uint64
+}
+
+func (e *LeaseMismatchError) Error() string {
+	return fmt.Sprintf("dynamolock: lock item's lease (%dms) is longer than this client's (%dms)",
+		e.RecordMs, e.ConfiguredMs)
 }

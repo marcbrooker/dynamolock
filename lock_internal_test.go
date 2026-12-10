@@ -18,11 +18,11 @@ package dynamolock
 
 import "testing"
 
-// RVN exposes internal record version number for testing only.
-func (l *Lock) RVN() string {
-	l.semaphore.Lock()
-	defer l.semaphore.Unlock()
-	return l.recordVersionNumber
+// Version exposes the version the session holds, for testing only.
+func (l *Lock) Version() uint64 {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.Version
 }
 
 func TestExpiredNilLock(t *testing.T) {

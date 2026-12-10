@@ -102,7 +102,7 @@ func createTable(ctx context.Context, client *dynamolock.Client, tableName strin
 
 func grabLock(ctx context.Context, client *dynamolock.Client, lockName string, wait bool) (*dynamolock.Lock, error) {
 	for {
-		lock, err := client.AcquireLock(ctx, lockName, dynamolock.WithDeleteLockOnRelease())
+		lock, err := client.AcquireLock(ctx, lockName)
 		if err != nil {
 			if wait && ctx.Err() == nil {
 				continue

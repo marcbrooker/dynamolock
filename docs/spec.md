@@ -34,8 +34,12 @@ against DynamoDB Local and the real service.
 ### 1.1 Participants
 
 - **Clients.** A `*dynamolock.Client` holds any number of lock sessions,
-  one per key. Each session is a sequential state machine, the core, driven
-  by the client. A process can crash at any point and restart with no
+  on any keys; concurrent `AcquireLock` calls for one key make one session
+  each, which compete like different clients' sessions. Each session is a
+  sequential state machine, the core, driven by the client. Sessions of one
+  client share its owner id: the core tells them apart by fence and nonce,
+  never by owner id alone (every holder check compares the fence, and every
+  "this write is mine" check compares the nonce). A process can crash at any point and restart with no
   memory. It can pause for an unbounded time (garbage collection, VM
   preemption, a blocked goroutine) unless an assumption below bounds the
   pause.
@@ -214,10 +218,11 @@ could violate P1-P5.
 
 `AcquireLock` returns no later than its deadline plus one `rpc_timeout` on
 the local clock. The deadline is the start time plus
-`WithAdditionalTimeToWaitForLock` (default 1 s, as upstream), plus one lease
-if the first read finds the lock held, as upstream's
-`alreadySleptOnceForOneLeasePeriod`. With `FailIfLocked` the deadline is the
-start time: one read and at most one write. A context cancelled earlier
+`WithAdditionalTimeToWaitForLock` (default 1 s, as upstream) plus one lease.
+(Upstream adds the lease only once the first read finds the lock held; the
+fork always adds it, which differs only when a free lock's writes keep
+failing.) With `FailIfLocked` the deadline omits the lease, and a held lock
+ends the call at once (the core's `NoWait`). A context cancelled earlier
 ends the call earlier, as upstream.
 
 ### P9. Holder-crash progress (bounded liveness) — G (one waiter), S
@@ -292,9 +297,10 @@ heartbeat is outstanding the holder keeps its previous lease start. The
 background heartbeat runs every `WithHeartbeatPeriod`; with
 `DisableHeartbeat`, `SendHeartbeat` sends one. `ReplaceHeartbeatData` and
 `DeleteData` change the payload carried by the heartbeat's item.
-`HeartbeatRetries(n, wait)` bounds how many resolution reads (3.4) one
-`SendHeartbeat` performs before returning, waiting `wait` between them; the
-session itself continues to resolve as below.
+`HeartbeatRetries(n, wait)` sets the wait between the reads that resolve a
+heartbeat whose outcome is unknown (3.4); `n` is ignored, because the
+session resolves until the heartbeat is known to have landed or not, or the
+lease runs out.
 
 ### 3.3 Release
 
@@ -354,8 +360,8 @@ outside this library.
 | `WithLeaseDuration` | 20 s | `L`. At most 1 hour, a whole number of ms. |
 | `WithHeartbeatPeriod` | 5 s | how often the holder renews |
 | `WithMaxClockRateError` | 1,000 ppm | `ρ` (A1) |
-| `WithMaxPause` | 2 s | `δ` (A3) |
-| `WithRPCTimeout` | 2 s | timeout for one store request |
+| `WithMaxPause` | 2 s, or a tenth of the lease if shorter | `δ` (A3) |
+| `WithRPCTimeout` | 2 s, or a tenth of the lease if shorter | timeout for one store request |
 | `WithRefreshPeriod` (acquire) | heartbeat period | how often a waiter re-reads |
 
 `New` rejects a configuration unless a hold window `H` exists, `ρ` is below
@@ -433,6 +439,12 @@ Veil counterexample, before it is claimed as a bug.
   "not granted" and, on the next attempt, waits out a lease on its own item.
   Liveness only.
 - **U7. No fencing token.** The random RVN gives no order between sessions.
+- **U8. Releasing a stale `Lock` stops the current session's heartbeats.**
+  The client keeps one heartbeat entry per key, and `ReleaseLock` deletes the
+  key's entry whichever `Lock` it is given. Releasing an old `Lock` for a key
+  the client has since re-acquired silently stops renewing the new one, whose
+  lease then lapses. (Upstream's `TestClientBasicFlow` relied on this to let
+  a second client in.) The fork keeps sessions apart.
 
 ## 8. Trusted base
 

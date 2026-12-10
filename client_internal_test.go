@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"cirello.io/dynamolock/v5/internal/core"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
@@ -76,7 +77,7 @@ func TestCloseRace(t *testing.T) {
 	// Check for any leaked locks
 	wg.Wait()
 	length := 0
-	lockClient.locks.Range(func(_ string, _ *Lock) bool {
+	lockClient.locks.Range(func(_ *Lock, _ struct{}) bool {
 		length++
 		return true
 	})
@@ -86,12 +87,43 @@ func TestCloseRace(t *testing.T) {
 	}
 }
 
-func TestBadCreateLockItem(t *testing.T) {
-	c := &Client{}
-	_, err := c.createLockItem(getLockOptions{}, map[string]types.AttributeValue{
-		attrLeaseDuration: stringAttrValue("bad duration"),
-	})
-	if err == nil {
-		t.Fatal("bad duration should prevent the creation of the lock")
+// TestDecodeFailsClosed checks spec P10: an item with a protocol attribute
+// missing, mistyped or out of range does not decode.
+func TestDecodeFailsClosed(t *testing.T) {
+	c := &Client{partitionKeyName: "key"}
+	good := func() map[string]types.AttributeValue {
+		return c.encode("k", item{rec: core.Record{Owner: 7, Fence: 2, Version: 3, Writer: 9}, leaseMs: 20000,
+			ownerName: "o", data: []byte("d")})
+	}
+	it, err := c.decode(good())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.rec != (core.Record{Owner: 7, Fence: 2, Version: 3, Writer: 9}) || it.leaseMs != 20000 ||
+		it.ownerName != "o" || string(it.data) != "d" || len(it.extra) != 0 {
+		t.Fatalf("round trip: %+v", it)
+	}
+	for name, mutate := range map[string]func(map[string]types.AttributeValue){
+		"missing lease":   func(m map[string]types.AttributeValue) { delete(m, attrLeaseMs) },
+		"string lease":    func(m map[string]types.AttributeValue) { m[attrLeaseMs] = &types.AttributeValueMemberS{Value: "20s"} },
+		"zero lease":      func(m map[string]types.AttributeValue) { m[attrLeaseMs] = numAttr(0) },
+		"missing version": func(m map[string]types.AttributeValue) { delete(m, attrVersion) },
+		"negative fence":  func(m map[string]types.AttributeValue) { m[attrFence] = &types.AttributeValueMemberN{Value: "-1"} },
+		"huge writer": func(m map[string]types.AttributeValue) {
+			m[attrWriter] = &types.AttributeValueMemberN{Value: "9223372036854775808"}
+		},
+		"fence > version":   func(m map[string]types.AttributeValue) { m[attrFence] = numAttr(4) },
+		"missing released":  func(m map[string]types.AttributeValue) { delete(m, attrReleased) },
+		"string released":   func(m map[string]types.AttributeValue) { m[attrReleased] = &types.AttributeValueMemberS{Value: "1"} },
+		"zero owner":        func(m map[string]types.AttributeValue) { m[attrOwnerID] = numAttr(0) },
+		"upstream format":   func(m map[string]types.AttributeValue) { delete(m, attrVersion); delete(m, attrFence) },
+		"numeric data":      func(m map[string]types.AttributeValue) { m[attrData] = numAttr(1) },
+		"numeric ownerName": func(m map[string]types.AttributeValue) { m[attrOwnerName] = numAttr(1) },
+	} {
+		m := good()
+		mutate(m)
+		if _, err := c.decode(m); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
 	}
 }
