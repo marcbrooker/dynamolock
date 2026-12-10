@@ -428,9 +428,22 @@ proof is not part of this plan.
 
 ## 7. Upstream problems this fork addresses
 
-These come from reading upstream v5 (`d230087`); each is to be confirmed
-by a failing test through the public API against a test double, or by a
-Veil counterexample, before it is claimed as a bug.
+These come from reading upstream v5 (`d230087`). Those marked
+**confirmed** are reproduced by `upstream_test.go`, which runs a copy of
+upstream's code (`internal/upstream`) through its public API against the
+simulated store with exact clocks; each test passes while upstream shows
+the problem, and has a control (the same faults without the problematic
+option) or a counterpart on the fork (`TestUpstreamScenariosOnFork`) that
+does not.
+
+- **Confirmed:** U1 (`TestUpstreamU1NoMargin`: an action 100 ms after the
+  holder's last valid check lands 44 ms after the takeover), U2
+  (`TestUpstreamU2RetryDatesLease`), U4 (`TestUpstreamU4MatchOwnerOnly`),
+  U8 (`TestUpstreamU8StaleReleaseStopsHeartbeats`), U9
+  (`TestUpstreamU9IsExpiredBlocksOnHeartbeat`), and upstream issue #280
+  (`TestUpstreamIssue280SpuriousLoss`: closed upstream, still present).
+- The Veil model's runs 4, 7 and 9 are U1, U2 and U4 as protocol
+  counterexamples (`docs/veil-model.md`).
 
 - **U1. No clock or pause margin.** `isExpired` is `time.Since(lookupTime) >
   leaseDuration`, and a waiter takes over after the same duration from its
@@ -460,6 +473,17 @@ Veil counterexample, before it is claimed as a bug.
   the client has since re-acquired silently stops renewing the new one, whose
   lease then lapses. (Upstream's `TestClientBasicFlow` relied on this to let
   a second client in.) The fork keeps sessions apart.
+- **U9. `IsExpired` blocks behind an in-flight heartbeat.** The Lock's
+  semaphore is held across the heartbeat's DynamoDB request, so the check a
+  holder makes before acting waits for DynamoDB, up to the heartbeat's
+  timeout (the heartbeat period). The fork's `IsExpired` reads the core's
+  state under a lock held only for the step, never across I/O.
+- **Issue #280. A heartbeat that landed but whose answer was lost loses the
+  lock.** Without `HeartbeatRetries`, the client keeps the old RVN, its next
+  heartbeat fails its condition, and it reports the lock lost while the
+  item names it (spec P5); nobody can take it for a lease. Upstream closed
+  the issue by adding the retry that U2 is about. The fork resolves the
+  outcome by reading the item's writer nonce (3.4).
 
 ## 8. Trusted base
 

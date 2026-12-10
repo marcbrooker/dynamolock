@@ -55,6 +55,9 @@ type Faults struct {
 	LoseRequest  float64 // never applied
 	LoseResponse float64 // applied, answer lost
 	Duplicate    float64 // applied twice; the client sees the second answer
+	// ResetAfterApply: a write is applied, then the connection fails: the client gets
+	// an error at once (not a timeout of its own context).
+	ResetAfterApply float64
 	// Throttling: the request is refused at once, unapplied, with a
 	// ThrottlingException (a failing, overloaded store).
 	ThrottleReads, ThrottleWrites float64
@@ -63,6 +66,7 @@ type Faults struct {
 // Acquisition is an applied write that started a session: fence = version.
 type Acquisition struct {
 	Owner, Fence uint64
+	OwnerName    string // upstream's format, which has no owner id
 	At           time.Time
 }
 
@@ -189,15 +193,10 @@ func (s *Store) put(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) 
 	t := s.table(aws.ToString(in.TableName))
 	key := keyOf(in.Item, s.KeyName)
 	cur := t[key]
-	ok := false
-	switch aws.ToString(in.ConditionExpression) {
-	case "#v = :v":
-		want := in.ExpressionAttributeValues[":v"].(*types.AttributeValueMemberN).Value
-		ok = cur != nil && cur[in.ExpressionAttributeNames["#v"]].(*types.AttributeValueMemberN).Value == want
-	case "attribute_not_exists(#k)":
-		ok = cur == nil
-	default:
-		return nil, fmt.Errorf("sim: unsupported condition %q", aws.ToString(in.ConditionExpression))
+	ok, err := evalCondition(aws.ToString(in.ConditionExpression),
+		exprCtx{names: in.ExpressionAttributeNames, values: in.ExpressionAttributeValues, item: cur})
+	if err != nil {
+		return nil, err
 	}
 	if !ok {
 		e := &types.ConditionalCheckFailedException{Message: aws.String("The conditional request failed")}
@@ -205,6 +204,15 @@ func (s *Store) put(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) 
 			e.Item = maps.Clone(cur)
 		}
 		return nil, e
+	}
+	if _, fork := in.Item["fence"]; !fork && aws.ToString(in.TableName) == s.LockTable {
+		// Upstream's format: every PutItem on the lock table starts a
+		// session (heartbeats and releases are UpdateItems). Number them
+		// in order, as a fence would.
+		s.Acquisitions = append(s.Acquisitions, Acquisition{OwnerName: keyOf(in.Item, "ownerName"),
+			Fence: uint64(len(s.Acquisitions)) + 1, At: time.Now()})
+		t[key] = maps.Clone(in.Item)
+		return &dynamodb.PutItemOutput{}, nil
 	}
 	// Spec P2: the store's fence never decreases, and a new session's
 	// fence exceeds every earlier one.
@@ -301,6 +309,7 @@ type plan struct {
 	throttle         bool
 	there, back      time.Duration
 	lose, loseAnswer bool
+	reset            bool
 	duplicate        bool
 	again            time.Duration
 }
@@ -324,6 +333,7 @@ func (c *Conn) plan(op string, write bool) plan {
 	}
 	p.lose = cut || s.coin(f.LoseRequest)
 	p.loseAnswer = s.coin(f.LoseResponse)
+	p.reset = write && s.coin(f.ResetAfterApply)
 	if s.coin(f.Duplicate) {
 		p.duplicate, p.again = true, s.latency(f.MaxLatency)
 	}
@@ -365,8 +375,20 @@ func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func
 			return
 		}
 		time.Sleep(p.back)
+		if p.reset {
+			var zero T
+			out, err = zero, errors.New("sim: connection reset by peer")
+		}
 		done <- answer{out, err}
 	})
+	// A caller without a deadline (upstream's client sets none) still gets
+	// an answer eventually: the SDK's HTTP client gives up on a lost
+	// response after its own timeout, modelled as 5 s.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
 	select {
 	case a := <-done:
 		return a.out, a.err
@@ -398,14 +420,65 @@ func (c *Conn) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWrit
 	return call(ctx, c, "TransactWriteItems", true, func() (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in) })
 }
 
-// UpdateItem is not used by the lock client.
-func (c *Conn) UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	return nil, errors.New("sim: UpdateItem is not used")
+// UpdateItem is used only by upstream dynamolock (heartbeats, releases).
+func (c *Conn) UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	return call(ctx, c, "UpdateItem", true, func() (*dynamodb.UpdateItemOutput, error) { return c.s.update(in) })
 }
 
-// DeleteItem is not used by the lock client.
-func (c *Conn) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
-	return nil, errors.New("sim: DeleteItem is not used: lock items are never deleted")
+// DeleteItem is used only by upstream dynamolock (delete on release).
+func (c *Conn) DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	return call(ctx, c, "DeleteItem", true, func() (*dynamodb.DeleteItemOutput, error) { return c.s.delete(in) })
+}
+
+func (s *Store) conditionFailed(cur map[string]types.AttributeValue, rv types.ReturnValuesOnConditionCheckFailure) error {
+	e := &types.ConditionalCheckFailedException{Message: aws.String("The conditional request failed")}
+	if cur != nil && rv == types.ReturnValuesOnConditionCheckFailureAllOld {
+		e.Item = maps.Clone(cur)
+	}
+	return e
+}
+
+func (s *Store) update(in *dynamodb.UpdateItemInput) (*dynamodb.UpdateItemOutput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.table(aws.ToString(in.TableName))
+	key := keyOf(in.Key, s.KeyName)
+	cur := t[key]
+	ctx := exprCtx{names: in.ExpressionAttributeNames, values: in.ExpressionAttributeValues, item: cur}
+	ok, err := evalCondition(aws.ToString(in.ConditionExpression), ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, s.conditionFailed(cur, in.ReturnValuesOnConditionCheckFailure)
+	}
+	next := maps.Clone(cur)
+	if next == nil {
+		next = maps.Clone(in.Key)
+	}
+	if err := applyUpdate(aws.ToString(in.UpdateExpression), ctx, next); err != nil {
+		return nil, err
+	}
+	t[key] = next
+	return &dynamodb.UpdateItemOutput{}, nil
+}
+
+func (s *Store) delete(in *dynamodb.DeleteItemInput) (*dynamodb.DeleteItemOutput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.table(aws.ToString(in.TableName))
+	key := keyOf(in.Key, s.KeyName)
+	cur := t[key]
+	ok, err := evalCondition(aws.ToString(in.ConditionExpression),
+		exprCtx{names: in.ExpressionAttributeNames, values: in.ExpressionAttributeValues, item: cur})
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, s.conditionFailed(cur, in.ReturnValuesOnConditionCheckFailure)
+	}
+	delete(t, key)
+	return &dynamodb.DeleteItemOutput{}, nil
 }
 
 // CreateTable is a no-op: tables exist on first use.
