@@ -1,0 +1,14 @@
+# Differential test oracle: lease-client's Rust core, which this package's Go
+# core ports. Built and run only by core's TestDifferentialAgainstRust when
+# DYNAMOLOCK_DIFFTEST=1 (it needs cargo and network access to fetch the
+# pinned lease-client revision).
+[package]
+name = "core-difftest"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+distributed-lock-core = { git = "https://github.com/marcbrooker/lease-client", rev = "08ebed8" }
