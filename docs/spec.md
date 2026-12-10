@@ -391,25 +391,25 @@ The 1-hour cap keeps the hold-window arithmetic within `uint64`.
 Following the self-checking-workload approach of Holt
 ([arXiv:2612.15270](https://arxiv.org/abs/2612.15270)), the top-level
 correctness statement is also written as an executable Go program,
-`internal/sim`. It starts N clients on one key against a simulated
-DynamoDB, has each repeatedly acquire, act, heartbeat and release using the
-public API, and panics if:
+`sim_test.go` with `internal/sim` (described in `docs/simulation.md`). It
+runs clients with drifting clocks on one key against a simulated
+linearizable DynamoDB, through the public API; they acquire, act, renew,
+issue fenced writes and release, are partitioned and crash, and the
+workload fails if:
 
-- two clients' `IsExpired() == false` windows overlap in true time, with
-  each client's clock drifting within `ρ` and each action landing within `δ`
-  of its check (P1);
-- an acquisition's fence is not larger than every earlier one (P2);
-- a `FencedWrite` applies from a session that is not the item's current one,
-  or fences of applied fenced writes decrease (P3);
-- a client reports a loss while the item holds a write it still tracks (P5);
+- a session acts (after `IsExpired() == false`, within `δ`) after a later
+  session's acquisition was applied (P1);
+- an acquisition's fence is not larger than every earlier one, or
+  `AcquireLock` reports a fence the store did not apply for it (P2);
+- the fences of applied fenced writes decrease (P3);
 - `AcquireLock` returns later than its deadline plus `rpc_timeout` (P8).
 
-The simulated DynamoDB is linearizable and may delay, drop, duplicate and
-apply late any request, report `Unknown` for an applied write, and crash and
-restart clients. The scheduler is a seeded deterministic event loop with
-simulated time. Run over many seeds, the workload is a test (S). It is
-written so that a proof that it never panics is a meaningful theorem, the
-Holt-style statement; that proof is not part of this plan.
+The network delays, loses, duplicates and applies late any request, and
+reports `Unknown` for applied writes. Runs use `testing/synctest`: seeded,
+with simulated time, but not deterministic in goroutine scheduling. Run over
+many seeds, the workload is a test (S). It is written so that a proof that
+it never fails would be a meaningful theorem, the Holt-style statement; that
+proof is not part of this plan.
 
 ## 7. Upstream problems this fork addresses
 

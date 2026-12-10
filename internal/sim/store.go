@@ -1,0 +1,375 @@
+/*
+Copyright 2026 U. Cirello (cirello.io and github.com/cirello-io)
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package sim is a simulated DynamoDB for the lock client's self-checking
+// workload (sim_test.go, docs/spec.md section 6).
+//
+// The Store is linearizable: each request is applied atomically at one
+// instant. The network between a client and the Store is faulty, per
+// request and at random: a request may be delayed (past the client's
+// timeout, so that it lands after the client gave up), lost, applied with
+// its answer lost, or applied twice (an SDK retry, whose answer the client
+// sees). It is meant to run under testing/synctest, whose fake clock makes
+// the delays free.
+//
+// The Store understands exactly the requests the lock client sends: GetItem,
+// PutItem with the two conditions of store.go, and TransactWriteItems with a
+// ConditionCheck on the lock item followed by Puts to another table. It is
+// not a general DynamoDB.
+package sim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+)
+
+// Faults are the per-request fault probabilities and latencies.
+type Faults struct {
+	MaxLatency   time.Duration // each way, uniform in [0, MaxLatency]
+	LateProb     float64       // the request is delayed by up to LateBy more
+	LateBy       time.Duration
+	LoseRequest  float64 // never applied
+	LoseResponse float64 // applied, answer lost
+	Duplicate    float64 // applied twice; the client sees the second answer
+}
+
+// Acquisition is an applied write that started a session: fence = version.
+type Acquisition struct {
+	Owner, Fence uint64
+	At           time.Time
+}
+
+// FencedWrite is an applied fenced write.
+type FencedWrite struct {
+	Owner, Fence uint64
+	At           time.Time
+}
+
+// Store is the simulated table set.
+type Store struct {
+	LockTable string
+	KeyName   string
+
+	inflight sync.WaitGroup
+
+	mu     sync.Mutex
+	rng    *rand.Rand
+	faults Faults
+	tables map[string]map[string]map[string]types.AttributeValue
+
+	Acquisitions []Acquisition
+	FencedWrites []FencedWrite
+	Violations   []string
+}
+
+// NewStore makes an empty store.
+func NewStore(seed uint64, lockTable, keyName string, f Faults) *Store {
+	return &Store{
+		LockTable: lockTable,
+		KeyName:   keyName,
+		rng:       rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
+		faults:    f,
+		tables:    make(map[string]map[string]map[string]types.AttributeValue),
+	}
+}
+
+func (s *Store) coin(p float64) bool { return p > 0 && s.rng.Float64() < p }
+
+func (s *Store) latency(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	return time.Duration(s.rng.Int64N(int64(max) + 1))
+}
+
+func keyOf(m map[string]types.AttributeValue, name string) string {
+	if v, ok := m[name].(*types.AttributeValueMemberS); ok {
+		return v.Value
+	}
+	return ""
+}
+
+func num(m map[string]types.AttributeValue, name string) uint64 {
+	if v, ok := m[name].(*types.AttributeValueMemberN); ok {
+		x, _ := strconv.ParseUint(v.Value, 10, 64)
+		return x
+	}
+	return 0
+}
+
+func boolean(m map[string]types.AttributeValue, name string) bool {
+	v, ok := m[name].(*types.AttributeValueMemberBOOL)
+	return ok && v.Value
+}
+
+func (s *Store) table(name string) map[string]map[string]types.AttributeValue {
+	t, ok := s.tables[name]
+	if !ok {
+		t = make(map[string]map[string]types.AttributeValue)
+		s.tables[name] = t
+	}
+	return t
+}
+
+// Item returns a copy of the lock item under key, or nil.
+func (s *Store) Item(key string) map[string]types.AttributeValue {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if it := s.table(s.LockTable)[key]; it != nil {
+		return maps.Clone(it)
+	}
+	return nil
+}
+
+func (s *Store) violate(format string, args ...any) {
+	s.Violations = append(s.Violations, fmt.Sprintf(format, args...))
+}
+
+func (s *Store) get(in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !aws.ToBool(in.ConsistentRead) {
+		s.violate("GetItem without ConsistentRead (A5)")
+	}
+	it := s.table(aws.ToString(in.TableName))[keyOf(in.Key, s.KeyName)]
+	if it == nil {
+		return &dynamodb.GetItemOutput{}, nil
+	}
+	return &dynamodb.GetItemOutput{Item: maps.Clone(it)}, nil
+}
+
+func (s *Store) put(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.table(aws.ToString(in.TableName))
+	key := keyOf(in.Item, s.KeyName)
+	cur := t[key]
+	ok := false
+	switch aws.ToString(in.ConditionExpression) {
+	case "#v = :v":
+		want := in.ExpressionAttributeValues[":v"].(*types.AttributeValueMemberN).Value
+		ok = cur != nil && cur[in.ExpressionAttributeNames["#v"]].(*types.AttributeValueMemberN).Value == want
+	case "attribute_not_exists(#k)":
+		ok = cur == nil
+	default:
+		return nil, fmt.Errorf("sim: unsupported condition %q", aws.ToString(in.ConditionExpression))
+	}
+	if !ok {
+		e := &types.ConditionalCheckFailedException{Message: aws.String("The conditional request failed")}
+		if cur != nil && in.ReturnValuesOnConditionCheckFailure == types.ReturnValuesOnConditionCheckFailureAllOld {
+			e.Item = maps.Clone(cur)
+		}
+		return nil, e
+	}
+	// Spec P2: the store's fence never decreases, and a new session's
+	// fence exceeds every earlier one.
+	newFence, newVersion := num(in.Item, "fence"), num(in.Item, "version")
+	if cur != nil {
+		if newFence < num(cur, "fence") {
+			s.violate("P2: fence decreased from %d to %d", num(cur, "fence"), newFence)
+		}
+		if newVersion != num(cur, "version")+1 {
+			s.violate("version %d written over %d", newVersion, num(cur, "version"))
+		}
+	}
+	if newFence == newVersion && !boolean(in.Item, "released") {
+		for _, a := range s.Acquisitions {
+			if a.Fence >= newFence {
+				s.violate("P2: acquisition at fence %d after one at %d", newFence, a.Fence)
+			}
+		}
+		s.Acquisitions = append(s.Acquisitions, Acquisition{Owner: num(in.Item, "ownerId"), Fence: newFence, At: time.Now()})
+	}
+	t[key] = maps.Clone(in.Item)
+	return &dynamodb.PutItemOutput{}, nil
+}
+
+func (s *Store) transact(in *dynamodb.TransactWriteItemsInput) (*dynamodb.TransactWriteItemsOutput, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(in.TransactItems) == 0 || in.TransactItems[0].ConditionCheck == nil {
+		return nil, errors.New("sim: a fenced write starts with a ConditionCheck")
+	}
+	cc := in.TransactItems[0].ConditionCheck
+	cur := s.table(aws.ToString(cc.TableName))[keyOf(cc.Key, s.KeyName)]
+	owner := num(cc.ExpressionAttributeValues, ":o")
+	fence := num(cc.ExpressionAttributeValues, ":f")
+	if cur == nil || num(cur, "ownerId") != owner || num(cur, "fence") != fence || boolean(cur, "released") {
+		reasons := []types.CancellationReason{{Code: aws.String("ConditionalCheckFailed")}}
+		for range in.TransactItems[1:] {
+			reasons = append(reasons, types.CancellationReason{Code: aws.String("None")})
+		}
+		return nil, &types.TransactionCanceledException{CancellationReasons: reasons}
+	}
+	for _, it := range in.TransactItems[1:] {
+		if it.Put == nil || aws.ToString(it.Put.TableName) == s.LockTable {
+			return nil, errors.New("sim: fenced writes are Puts to another table")
+		}
+		s.table(aws.ToString(it.Put.TableName))[keyOf(it.Put.Item, s.KeyName)] = maps.Clone(it.Put.Item)
+	}
+	// Spec P3: fenced writes in commit order have non-decreasing fences.
+	if n := len(s.FencedWrites); n > 0 && s.FencedWrites[n-1].Fence > fence {
+		s.violate("P3: fenced write at fence %d after one at %d", fence, s.FencedWrites[n-1].Fence)
+	}
+	s.FencedWrites = append(s.FencedWrites, FencedWrite{Owner: owner, Fence: fence, At: time.Now()})
+	return &dynamodb.TransactWriteItemsOutput{}, nil
+}
+
+// Drain waits for every request still in flight to land or be lost.
+func (s *Store) Drain() { s.inflight.Wait() }
+
+// Conn is one client's network path to the store.
+type Conn struct {
+	s        *Store
+	mu       sync.Mutex
+	dead     bool
+	cutUntil time.Time
+}
+
+// Cut partitions the path for d: requests sent meanwhile are lost. The
+// client keeps running, and keeps judging its lease by its own clock.
+func (c *Conn) Cut(d time.Duration) {
+	c.mu.Lock()
+	c.cutUntil = time.Now().Add(d)
+	c.mu.Unlock()
+}
+
+// Connect makes a new path to the store.
+func (s *Store) Connect() *Conn { return &Conn{s: s} }
+
+// Kill cuts the path for good: from now on no request is applied, and every
+// request waits for its timeout. A killed client is indistinguishable, to
+// the others, from a crashed one.
+func (c *Conn) Kill() {
+	c.mu.Lock()
+	c.dead = true
+	c.mu.Unlock()
+}
+
+func (c *Conn) isDead() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dead || time.Now().Before(c.cutUntil)
+}
+
+type plan struct {
+	there, back      time.Duration
+	lose, loseAnswer bool
+	duplicate        bool
+	again            time.Duration
+}
+
+func (c *Conn) plan() plan {
+	s := c.s
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f := s.faults
+	p := plan{there: s.latency(f.MaxLatency), back: s.latency(f.MaxLatency)}
+	c.mu.Lock()
+	cut := time.Now().Before(c.cutUntil)
+	c.mu.Unlock()
+	if s.coin(f.LateProb) {
+		p.there += s.latency(f.LateBy)
+	}
+	p.lose = cut || s.coin(f.LoseRequest)
+	p.loseAnswer = s.coin(f.LoseResponse)
+	if s.coin(f.Duplicate) {
+		p.duplicate, p.again = true, s.latency(f.MaxLatency)
+	}
+	return p
+}
+
+// call sends one request: apply runs at the store, at most twice, at the
+// times the plan says, whatever the client's context does; the client sees
+// the answer unless it is lost or the context ends first.
+func call[T any](ctx context.Context, c *Conn, apply func() (T, error)) (T, error) {
+	p := c.plan()
+	type answer struct {
+		out T
+		err error
+	}
+	done := make(chan answer, 1)
+	c.s.inflight.Go(func() {
+		time.Sleep(p.there)
+		if p.lose || c.isDead() {
+			return
+		}
+		out, err := apply()
+		if p.duplicate {
+			time.Sleep(p.again)
+			out, err = apply()
+		}
+		if p.loseAnswer {
+			return
+		}
+		time.Sleep(p.back)
+		done <- answer{out, err}
+	})
+	select {
+	case a := <-done:
+		return a.out, a.err
+	case <-ctx.Done():
+		var zero T
+		return zero, &timeoutError{ctx.Err()}
+	}
+}
+
+// timeoutError is what the SDK reports for a request whose answer did not
+// arrive in time.
+type timeoutError struct{ err error }
+
+func (e *timeoutError) Error() string { return "sim: request timed out: " + e.err.Error() }
+func (e *timeoutError) Unwrap() error { return e.err }
+
+// GetItem implements the lock client's DynamoDBClient.
+func (c *Conn) GetItem(ctx context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
+	return call(ctx, c, func() (*dynamodb.GetItemOutput, error) { return c.s.get(in) })
+}
+
+// PutItem implements the lock client's DynamoDBClient.
+func (c *Conn) PutItem(ctx context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
+	return call(ctx, c, func() (*dynamodb.PutItemOutput, error) { return c.s.put(in) })
+}
+
+// TransactWriteItems implements the lock client's TransactionalDynamoDBClient.
+func (c *Conn) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
+	return call(ctx, c, func() (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in) })
+}
+
+// UpdateItem is not used by the lock client.
+func (c *Conn) UpdateItem(context.Context, *dynamodb.UpdateItemInput, ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
+	return nil, errors.New("sim: UpdateItem is not used")
+}
+
+// DeleteItem is not used by the lock client.
+func (c *Conn) DeleteItem(context.Context, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
+	return nil, errors.New("sim: DeleteItem is not used: lock items are never deleted")
+}
+
+// CreateTable is a no-op: tables exist on first use.
+func (c *Conn) CreateTable(context.Context, *dynamodb.CreateTableInput, ...func(*dynamodb.Options)) (*dynamodb.CreateTableOutput, error) {
+	return &dynamodb.CreateTableOutput{}, nil
+}
