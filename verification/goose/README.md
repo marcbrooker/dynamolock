@@ -1,0 +1,48 @@
+# Proofs about the Go core
+
+The decision core, `internal/core`, is translated to Lean by
+[Goose](https://github.com/mit-pdos/perennial/tree/lean/goose) and proved in
+[Perennial](https://github.com/mit-pdos/perennial) (Lean branch, the
+revision `lakefile.toml` pins).
+
+| File | What it is |
+|---|---|
+| `DynamoLock/Code/...`, `DynamoLock/GeneratedProof/...` | Goose's translation of `internal/core` (generated; `scripts/translate.sh`) |
+| `DynamoLock/Model.lean` | the core as plain Lean functions, one per Go function, following its control flow |
+| `DynamoLock/Proof/Core.lean` | for each of the 41 Go functions, a Hoare triple: the call does not panic and returns its model (generated; `scripts/gen_specs.py`) |
+| `DynamoLock/Proof/Props.lean` | `HoldWindow` is exactly the largest window the spec's inequality allows (3.2), computed without wrapping; `HeartbeatFits` is exactly the rule of section 4; `ConditionHolds` is the store's condition (1.3) |
+| `DynamoLock/Proof/Step.lean` | one step's guarantees: every write names this client and carries the step's nonce; acquiring writes create fence = version = observed + 1; holder writes keep the fence and write the next version; an acquisition acts only by its deadline, with timers at most a poll away; a holder's lease start is unchanged or the send time of one of its own writes; `Acquired` reports the fence it holds |
+| `DynamoLock/Audit/Axioms.lean` | prints each result's axioms |
+| `DynamoLock/Tactics.lean` | the proof automation for `Proof/Core.lean` |
+
+What a Core triple says: from `isPkgInit`, running the Go function on any
+arguments terminates without panicking and returns exactly the model's
+value, under Goose's semantics of Go and the translation's `Assumptions`
+(each Go function's body is its translation). So the properties proved about
+the model hold of the Go code. The properties of the protocol across steps
+and clients (P1 to P5) are for the Veil model and the refinement
+(`verification/veil`, `verification/refinement`).
+
+## Re-checking
+
+Needs Lean via elan (the toolchain in `lean-toolchain`) and Go (the version
+`go.mod` requires).
+
+```sh
+cd verification/goose
+lake update                 # once: fetches perennial and iris
+lake build Perennial        # once: about 4 minutes
+scripts/check.sh            # translation and generator up to date, build, axiom audit
+```
+
+`scripts/check.sh` fails if the checked-in translation differs from a fresh
+one (`scripts/translate.sh` regenerates it), if `Proof/Core.lean` differs from
+its generator, if anything uses `sorry`, or if any result depends on an axiom
+other than `propext`, `Classical.choice` and `Quot.sound`.
+
+A change to `internal/core` needs: `scripts/translate.sh`, a matching change
+to `Model.lean` (and to the table in `scripts/gen_specs.py` for a new or
+changed signature), `scripts/gen_specs.py`, then `scripts/check.sh`. Keep the
+core in the style that proves cheaply: structs by value, `uint64` and `bool`
+fields, `if` and `switch`, direct calls, no loops, maps, slices or 64-bit
+literals in comparisons (`hasNext` instead of `MaxU64`).

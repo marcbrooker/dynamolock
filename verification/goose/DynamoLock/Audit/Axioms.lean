@@ -1,0 +1,26 @@
+/-
+Prints the axioms of every top-level result. scripts/check.sh fails unless
+each depends only on propext, Classical.choice and Quot.sound.
+-/
+module
+
+public import DynamoLock
+
+namespace Perennial
+open cirello_io.dynamolock.v5.internal.core
+#print axioms Step.wp_proof
+#print axioms HoldWindow.wp_proof
+#print axioms HeartbeatFits.wp_proof
+#print axioms ConditionHolds.wp_proof
+#print axioms IsValid.wp_proof
+#print axioms Fence.wp_proof
+#print axioms DynamoLock.M.holdWindow_spec
+#print axioms DynamoLock.M.heartbeatFits_spec
+#print axioms DynamoLock.M.conditionHolds_spec
+#print axioms DynamoLock.M.step_cas_fresh
+#print axioms DynamoLock.M.step_acquire_cas
+#print axioms DynamoLock.M.step_holder_cas
+#print axioms DynamoLock.M.step_deadline
+#print axioms DynamoLock.M.step_lease_start
+#print axioms DynamoLock.M.step_acquired
+end Perennial

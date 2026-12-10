@@ -114,6 +114,12 @@ const (
 // MaxU64 is the largest uint64.
 const MaxU64 uint64 = 18446744073709551615
 
+// hasNext reports whether v < MaxU64, so that v+1 does not wrap. (Written
+// without the constant: the proofs then need no 64-bit literal.)
+func hasNext(v uint64) bool {
+	return v+1 != 0
+}
+
 // Config is the timing configuration shared by every client of a lock, in
 // milliseconds.
 type Config struct {
@@ -307,7 +313,7 @@ func decide(cfg Config, me uint64, deadline uint64, noWait bool, obs Observation
 	if mayWrite(cfg, obs, now) {
 		v := uint64(1)
 		if obs.HasVersion {
-			if obs.Version == MaxU64 {
+			if !hasNext(obs.Version) {
 				return res(mkIdle(), cmd(CmdNotAcquired))
 			}
 			v = obs.Version + 1
@@ -353,7 +359,7 @@ func sessionWrite(me uint64, fence uint64, version uint64, released bool, nonce 
 // write the release (spec 3.3).
 func releaseHeld(me uint64, fence uint64, version uint64, leaseStart uint64,
 	hasPending bool, pending Sent, nonce uint64) Result {
-	if version < MaxU64 {
+	if hasNext(version) {
 		return res(mkReleasing(), cmdCas(true, version, sessionWrite(me, fence, version+1, true, nonce)))
 	}
 	return res(mkHolding(fence, version, leaseStart, hasPending, pending), cmd(CmdNothing))
@@ -381,7 +387,7 @@ func abandon(release bool) Result {
 // bump is v+1; Renewing is entered only below MaxU64, so the saturating
 // case never happens, but writing it out keeps every step total.
 func bump(v uint64) uint64 {
-	if v < MaxU64 {
+	if hasNext(v) {
 		return v + 1
 	}
 	return v
@@ -406,7 +412,7 @@ func IsHolder(s State) bool {
 
 func stepHolding(me uint64, s State, ev Event, now uint64, nonce uint64) Result {
 	if ev.Kind == EvRenew {
-		if s.Version < MaxU64 {
+		if hasNext(s.Version) {
 			cur := Sent{Nonce: nonce, At: now}
 			return res(mkRenewing(Renewing, s.Fence, s.Version, s.LeaseStart, cur, s.HasPending, s.Pending, false),
 				cmdCas(true, s.Version, sessionWrite(me, s.Fence, s.Version+1, false, nonce)))

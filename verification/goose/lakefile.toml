@@ -1,0 +1,14 @@
+name = "dynamolock"
+defaultTargets = ["DynamoLock"]
+
+[[require]]
+name = "perennial"
+git = "https://github.com/mit-pdos/perennial"
+rev = "4905c17aa525f2a8711bb2389643b3f9be2f04e4"
+
+[[lean_lib]]
+name = "DynamoLock"
+globs = ["DynamoLock", "DynamoLock.+"]
+
+[leanOptions]
+linter.unusedSectionVars = false
