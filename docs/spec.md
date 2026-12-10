@@ -363,6 +363,21 @@ outside this library.
 | `WithMaxPause` | 2 s, or a tenth of the lease if shorter | `δ` (A3) |
 | `WithRPCTimeout` | 2 s, or a tenth of the lease if shorter | timeout for one store request |
 | `WithRefreshPeriod` (acquire) | heartbeat period | how often a waiter re-reads |
+| `WithRetryBackoff` | 100 ms | first wait before retrying a request that got no answer |
+
+**Retries.** A request that gets no answer (timeout, throttling, server
+error) is retried after a backoff that doubles per consecutive failure of
+the client, up to the poll period, jittered between half and all of it.
+Retries are budgeted by a per-client token bucket
+([Brooker, 2022](https://brooker.co.za/blog/2022/02/28/retries.html)):
+each answered request deposits a tenth of a token, up to ten tokens; each
+retry spends one; with the bucket empty, a retry waits a whole poll
+period. A retry goes out no later than one `rpc_timeout` before the
+deadline that bounds it (the acquisition's, or the lease's end); past that,
+the client waits for the deadline instead. A write sent again after an
+`Unknown` one is paced the same way. This is timing only, decided in the
+driver: the core still decides what is sent, and dates a lease from its
+decision, which is earlier than a delayed send.
 
 `New` rejects a configuration unless a hold window `H` exists, `ρ` is below
 10^6 ppm, every period is at least 1 ms, and

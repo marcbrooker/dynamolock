@@ -213,8 +213,12 @@ func (c *Client) read(ctx context.Context, key string) readResult {
 		Key:            c.itemKey(key),
 	})
 	if err != nil {
+		if !isFatal(err) {
+			c.budget.failed()
+		}
 		return readResult{err: err, fatal: isFatal(err)}
 	}
+	c.budget.answered()
 	if out.Item == nil {
 		return readResult{}
 	}
@@ -254,10 +258,12 @@ func (c *Client) cas(ctx context.Context, key string, hasExpect bool, expect uin
 	defer cancel()
 	_, err := c.dynamoDB.PutItem(ctx, in)
 	if err == nil {
+		c.budget.answered()
 		return casResult{kind: core.EvCasOk}
 	}
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
+		c.budget.answered()
 		if ccf.Item == nil {
 			if !hasExpect {
 				// Absent satisfies "absent": the condition did not fail.
@@ -277,5 +283,6 @@ func (c *Client) cas(ctx context.Context, key string, hasExpect bool, expect uin
 	if isFatal(err) {
 		return casResult{err: err, fatal: true}
 	}
+	c.budget.failed()
 	return casResult{kind: core.EvCasUnknown, err: err}
 }

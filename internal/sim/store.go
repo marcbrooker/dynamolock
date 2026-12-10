@@ -44,6 +44,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"github.com/aws/smithy-go"
 )
 
 // Faults are the per-request fault probabilities and latencies.
@@ -54,6 +55,9 @@ type Faults struct {
 	LoseRequest  float64 // never applied
 	LoseResponse float64 // applied, answer lost
 	Duplicate    float64 // applied twice; the client sees the second answer
+	// Throttling: the request is refused at once, unapplied, with a
+	// ThrottlingException (a failing, overloaded store).
+	ThrottleReads, ThrottleWrites float64
 }
 
 // Acquisition is an applied write that started a session: fence = version.
@@ -80,6 +84,9 @@ type Store struct {
 	faults Faults
 	tables map[string]map[string]map[string]types.AttributeValue
 
+	// Requests counts the requests sent, by operation.
+	Requests map[string]int
+
 	Acquisitions []Acquisition
 	FencedWrites []FencedWrite
 	Violations   []string
@@ -93,6 +100,7 @@ func NewStore(seed uint64, lockTable, keyName string, f Faults) *Store {
 		rng:       rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
 		faults:    f,
 		tables:    make(map[string]map[string]map[string]types.AttributeValue),
+		Requests:  make(map[string]int),
 	}
 }
 
@@ -132,6 +140,20 @@ func (s *Store) table(name string) map[string]map[string]types.AttributeValue {
 		s.tables[name] = t
 	}
 	return t
+}
+
+// RequestCount is how many requests of op were sent.
+func (s *Store) RequestCount(op string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Requests[op]
+}
+
+// SetFaults replaces the fault configuration.
+func (s *Store) SetFaults(f Faults) {
+	s.mu.Lock()
+	s.faults = f
+	s.mu.Unlock()
 }
 
 // Item returns a copy of the lock item under key, or nil.
@@ -276,18 +298,24 @@ func (c *Conn) isDead() bool {
 }
 
 type plan struct {
+	throttle         bool
 	there, back      time.Duration
 	lose, loseAnswer bool
 	duplicate        bool
 	again            time.Duration
 }
 
-func (c *Conn) plan() plan {
+func (c *Conn) plan(op string, write bool) plan {
 	s := c.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.Requests[op]++
 	f := s.faults
 	p := plan{there: s.latency(f.MaxLatency), back: s.latency(f.MaxLatency)}
+	if (write && s.coin(f.ThrottleWrites)) || (!write && s.coin(f.ThrottleReads)) {
+		p.throttle = true
+		return p
+	}
 	c.mu.Lock()
 	cut := time.Now().Before(c.cutUntil)
 	c.mu.Unlock()
@@ -305,8 +333,19 @@ func (c *Conn) plan() plan {
 // call sends one request: apply runs at the store, at most twice, at the
 // times the plan says, whatever the client's context does; the client sees
 // the answer unless it is lost or the context ends first.
-func call[T any](ctx context.Context, c *Conn, apply func() (T, error)) (T, error) {
-	p := c.plan()
+func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func() (T, error)) (T, error) {
+	p := c.plan(op, write)
+	if p.throttle {
+		var zero T
+		t := time.NewTimer(p.there + p.back)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			return zero, &smithy.GenericAPIError{Code: "ThrottlingException", Message: "Rate exceeded"}
+		case <-ctx.Done():
+			return zero, &timeoutError{ctx.Err()}
+		}
+	}
 	type answer struct {
 		out T
 		err error
@@ -346,17 +385,17 @@ func (e *timeoutError) Unwrap() error { return e.err }
 
 // GetItem implements the lock client's DynamoDBClient.
 func (c *Conn) GetItem(ctx context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	return call(ctx, c, func() (*dynamodb.GetItemOutput, error) { return c.s.get(in) })
+	return call(ctx, c, "GetItem", false, func() (*dynamodb.GetItemOutput, error) { return c.s.get(in) })
 }
 
 // PutItem implements the lock client's DynamoDBClient.
 func (c *Conn) PutItem(ctx context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	return call(ctx, c, func() (*dynamodb.PutItemOutput, error) { return c.s.put(in) })
+	return call(ctx, c, "PutItem", true, func() (*dynamodb.PutItemOutput, error) { return c.s.put(in) })
 }
 
 // TransactWriteItems implements the lock client's TransactionalDynamoDBClient.
 func (c *Conn) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
-	return call(ctx, c, func() (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in) })
+	return call(ctx, c, "TransactWriteItems", true, func() (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in) })
 }
 
 // UpdateItem is not used by the lock client.

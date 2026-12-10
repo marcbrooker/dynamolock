@@ -120,7 +120,7 @@ func (l *Lock) run() {
 	for !l.isEnded() {
 		select {
 		case <-tick:
-			if err := l.renew(ctx, &sendHeartbeatOptions{retriesWait: defaultRetryWait}); err != nil {
+			if err := l.renew(ctx, &sendHeartbeatOptions{}); err != nil {
 				l.client.logger.Println(ctx, "error sending heartbeat to", l.key, ":", err)
 			}
 		case <-l.quit:
@@ -135,6 +135,14 @@ func (l *Lock) run() {
 			r.reply <- rep
 		}
 	}
+}
+
+// hasPending reports whether an acquisition is tracking an earlier write
+// whose outcome was unknown.
+func (l *Lock) hasPending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.st.HasPending
 }
 
 func (l *Lock) isEnded() bool {
@@ -205,7 +213,7 @@ func (l *Lock) releaseNow(ctx context.Context, opts *releaseLockOptions) (bool, 
 	if opts != nil && len(opts.data) > 0 {
 		data = opts.data
 	}
-	return l.drive(ctx, l.step(core.Event{Kind: core.EvRelease}), data, defaultRetryWait)
+	return l.drive(ctx, l.step(core.Event{Kind: core.EvRelease}), data, 0)
 }
 
 // drive executes the core's commands for a holder until it has none, and
@@ -239,8 +247,16 @@ func (l *Lock) drive(ctx context.Context, cmd core.Command, data []byte, retryWa
 				return false, err
 			}
 			if rr.err != nil {
-				t := time.NewTimer(retryWait)
-				<-t.C
+				// Back off, budgeted, but read again while an answer can
+				// still arrive before the lease runs out.
+				l.mu.Lock()
+				end := l.st.LeaseStart + c.cfg.Hold
+				l.mu.Unlock()
+				base := c.retryBackoff
+				if retryWait > 0 {
+					base = retryWait
+				}
+				_ = c.sleepUntil(ctx, c.retryAt(c.nowMs(), end, base))
 				cmd = l.step(core.Event{Kind: core.EvReadFailed})
 				continue
 			}

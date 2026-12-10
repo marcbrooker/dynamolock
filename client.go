@@ -73,7 +73,9 @@ type Client struct {
 	maxPause        time.Duration
 	clockPPM        uint64
 	rpcTimeout      time.Duration
+	retryBackoff    time.Duration
 	ownerName       string
+	budget          *retryBudget
 
 	// Derived in New.
 	owner    uint64
@@ -123,6 +125,8 @@ func New(dynamoDB DynamoDBClient, tableName string, opts ...ClientOption) (*Clie
 		maxPause:         -1,
 		clockPPM:         defaultClockPPM,
 		rpcTimeout:       -1,
+		retryBackoff:     defaultRetryWait,
+		budget:           newRetryBudget(),
 		owner:            ownerID(),
 		clock:            defaultClock,
 		newNonce:         random63,
@@ -165,6 +169,8 @@ func (c *Client) configure() error {
 		return fmt.Errorf("%w: clock rate error must be below 1,000,000 ppm", ErrInvalidConfig)
 	case c.rpcTimeout < time.Millisecond || c.rpcTimeout > maxLease:
 		return fmt.Errorf("%w: rpc timeout must be between 1ms and %s", ErrInvalidConfig, maxLease)
+	case c.retryBackoff < time.Millisecond:
+		return fmt.Errorf("%w: retry backoff must be at least 1ms", ErrInvalidConfig)
 	case c.heartbeatPeriod < 0 || c.heartbeatPeriod > maxLease:
 		return fmt.Errorf("%w: heartbeat period must be between 0 and %s", ErrInvalidConfig, maxLease)
 	}
@@ -259,6 +265,13 @@ func WithMaxPause(d time.Duration) ClientOption {
 // is shorter.
 func WithRPCTimeout(d time.Duration) ClientOption {
 	return func(c *Client) { c.rpcTimeout = d }
+}
+
+// WithRetryBackoff is the first wait before retrying a request that got no
+// answer; later ones double per consecutive failure, up to the poll period,
+// and retries are budgeted by a token bucket (retry.go). Default 100 ms.
+func WithRetryBackoff(d time.Duration) ClientOption {
+	return func(c *Client) { c.retryBackoff = d }
 }
 
 // WithLogger injects a logger into the client, so its internals can be
@@ -434,6 +447,11 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
+				// Back off, budgeted, but send the retry while it can still
+				// be answered before the deadline.
+				if err := c.sleepUntil(ctx, c.retryAt(c.nowMs(), deadline, c.retryBackoff)); err != nil {
+					return nil, err
+				}
 				ev = core.Event{Kind: core.EvReadFailed}
 			default:
 				if rr.present {
@@ -446,6 +464,14 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 				ev = core.Event{Kind: core.EvReadDone, Present: rr.present, Rec: rr.it.rec}
 			}
 		case core.CmdCas:
+			if l.hasPending() {
+				// A write again after one whose outcome was unknown: a retry,
+				// paced like one. The core dated it at its decision, which
+				// is earlier than the send: conservative.
+				if err := c.sleepUntil(ctx, c.retryAt(c.nowMs(), deadline, c.retryBackoff)); err != nil {
+					return nil, err
+				}
+			}
 			l.prepare(req, seen)
 			cr := c.cas(ctx, key, cmd.HasExpect, cmd.Expect, l.itemFor(cmd.New, l.data))
 			if cr.fatal {
@@ -485,6 +511,16 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 			return nil, fmt.Errorf("dynamolock: internal error: unexpected command %d while acquiring", cmd.Kind)
 		}
 	}
+}
+
+// lastSend is the last local time (ms) at which a request can be sent and
+// still be answered within its timeout by `bound`.
+func lastSend(bound uint64, rpc time.Duration) uint64 {
+	r := ceilMillis(rpc)
+	if bound <= r {
+		return 0
+	}
+	return bound - r
 }
 
 // sleepUntil waits until the local clock reads at least until (ms).

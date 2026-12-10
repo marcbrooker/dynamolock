@@ -48,10 +48,11 @@ func ReplaceHeartbeatData(data []byte) SendHeartbeatOption {
 	}
 }
 
-// HeartbeatRetries sets the wait between the reads that resolve a heartbeat
-// whose outcome is unknown (docs/spec.md 3.4). The heartbeat is resolved
-// until it is known to have landed or not, or the lease runs out; retries is
-// ignored.
+// HeartbeatRetries sets the first wait between the reads that resolve a
+// heartbeat whose outcome is unknown (docs/spec.md 3.4); 0 means the
+// client's WithRetryBackoff. Later waits back off, budgeted by the client's
+// retry token bucket. The heartbeat is resolved until it is known to have
+// landed or not, or the lease runs out; retries is ignored.
 func HeartbeatRetries(retries int, wait time.Duration) SendHeartbeatOption {
 	_ = retries
 	return func(o *sendHeartbeatOptions) {
@@ -77,7 +78,7 @@ func (c *Client) SendHeartbeat(ctx context.Context, lockItem *Lock, opts ...Send
 	if c.isClosed() {
 		return ErrClientClosed
 	}
-	sho := &sendHeartbeatOptions{retriesWait: defaultRetryWait}
+	sho := &sendHeartbeatOptions{}
 	for _, opt := range opts {
 		opt(sho)
 	}
