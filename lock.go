@@ -72,6 +72,9 @@ func (l *Lock) stepWith(cfg core.Config, ev core.Event) core.Command {
 	nonce := c.newNonce()
 	l.mu.Lock()
 	r := core.Step(cfg, c.owner, l.st, ev, now, nonce)
+	if c.stepTrace != nil {
+		c.stepTrace(c.owner, l.st, ev, now, nonce, r)
+	}
 	l.st = r.S
 	l.mu.Unlock()
 	return r.C

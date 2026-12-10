@@ -76,8 +76,49 @@ type FencedWrite struct {
 	At           time.Time
 }
 
+// EventKind says what a traced store event is.
+type EventKind int
+
+const (
+	// EvRead: a GetItem executed at the store.
+	EvRead EventKind = iota
+	// EvWrite: a PutItem executed at the store (applied or failed its
+	// condition).
+	EvWrite
+	// EvFenced: a TransactWriteItems executed (applied or cancelled).
+	EvFenced
+	// EvReply: the answer to a GetItem reached the caller; Attempt names
+	// the execution it came from.
+	EvReply
+)
+
+// Event is one thing the store did, reported to Store.Trace for a monitor
+// (monitor_test.go). Events are reported in the order the store executes
+// them: Trace runs under the store's lock, except for EvReply.
+type Event struct {
+	Kind EventKind
+	// Tag is the Conn's Tag: who sent the request.
+	Tag any
+	// Req numbers requests; Attempt is 1, or 2 for the second execution of
+	// a duplicated request.
+	Req     uint64
+	Attempt int
+	At      time.Time
+	// Before and After are the lock item around the request (nil when
+	// absent). Item is the item a PutItem carried.
+	Before, After, Item map[string]types.AttributeValue
+	Applied             bool
+	// Owner and Fence are a fenced write's ConditionCheck values.
+	Owner, Fence uint64
+}
+
 // Store is the simulated table set.
 type Store struct {
+	// Trace, if set before the first request, receives every Event.
+	Trace func(Event)
+
+	nextReq uint64
+
 	LockTable string
 	KeyName   string
 
@@ -174,22 +215,51 @@ func (s *Store) violate(format string, args ...any) {
 	s.Violations = append(s.Violations, fmt.Sprintf(format, args...))
 }
 
-func (s *Store) get(in *dynamodb.GetItemInput) (*dynamodb.GetItemOutput, error) {
+// reqInfo identifies one execution of a request, for tracing.
+type reqInfo struct {
+	conn    *Conn
+	id      uint64
+	attempt int
+}
+
+func (s *Store) trace(ri reqInfo, ev Event) {
+	if s.Trace != nil {
+		ev.Tag, ev.Req, ev.Attempt, ev.At = ri.conn.Tag, ri.id, ri.attempt, time.Now()
+		s.Trace(ev)
+	}
+}
+
+func (s *Store) get(in *dynamodb.GetItemInput, ri reqInfo) (*dynamodb.GetItemOutput, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !aws.ToBool(in.ConsistentRead) {
 		s.violate("GetItem without ConsistentRead (A5)")
 	}
 	it := s.table(aws.ToString(in.TableName))[keyOf(in.Key, s.KeyName)]
+	if s.Trace != nil && aws.ToString(in.TableName) == s.LockTable {
+		s.trace(ri, Event{Kind: EvRead, After: maps.Clone(it)})
+	}
 	if it == nil {
 		return &dynamodb.GetItemOutput{}, nil
 	}
 	return &dynamodb.GetItemOutput{Item: maps.Clone(it)}, nil
 }
 
-func (s *Store) put(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
+func (s *Store) put(in *dynamodb.PutItemInput, ri reqInfo) (*dynamodb.PutItemOutput, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	t := s.table(aws.ToString(in.TableName))
+	if s.Trace == nil || aws.ToString(in.TableName) != s.LockTable {
+		return s.putLocked(in)
+	}
+	key := keyOf(in.Item, s.KeyName)
+	before := maps.Clone(t[key])
+	out, err := s.putLocked(in)
+	s.trace(ri, Event{Kind: EvWrite, Before: before, After: maps.Clone(t[key]), Item: in.Item, Applied: err == nil})
+	return out, err
+}
+
+func (s *Store) putLocked(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) {
 	t := s.table(aws.ToString(in.TableName))
 	key := keyOf(in.Item, s.KeyName)
 	cur := t[key]
@@ -237,9 +307,17 @@ func (s *Store) put(in *dynamodb.PutItemInput) (*dynamodb.PutItemOutput, error) 
 	return &dynamodb.PutItemOutput{}, nil
 }
 
-func (s *Store) transact(in *dynamodb.TransactWriteItemsInput) (*dynamodb.TransactWriteItemsOutput, error) {
+func (s *Store) transact(in *dynamodb.TransactWriteItemsInput, ri reqInfo) (out *dynamodb.TransactWriteItemsOutput, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.Trace != nil && len(in.TransactItems) > 0 && in.TransactItems[0].ConditionCheck != nil {
+		cc := in.TransactItems[0].ConditionCheck
+		defer func() {
+			s.trace(ri, Event{Kind: EvFenced, Applied: err == nil,
+				Owner: num(cc.ExpressionAttributeValues, ":o"), Fence: num(cc.ExpressionAttributeValues, ":f"),
+				After: maps.Clone(s.table(aws.ToString(cc.TableName))[keyOf(cc.Key, s.KeyName)])})
+		}()
+	}
 	if len(in.TransactItems) == 0 || in.TransactItems[0].ConditionCheck == nil {
 		return nil, errors.New("sim: a fenced write starts with a ConditionCheck")
 	}
@@ -273,6 +351,9 @@ func (s *Store) Drain() { s.inflight.Wait() }
 
 // Conn is one client's network path to the store.
 type Conn struct {
+	// Tag identifies the caller in traced Events.
+	Tag any
+
 	s        *Store
 	mu       sync.Mutex
 	dead     bool
@@ -343,8 +424,12 @@ func (c *Conn) plan(op string, write bool) plan {
 // call sends one request: apply runs at the store, at most twice, at the
 // times the plan says, whatever the client's context does; the client sees
 // the answer unless it is lost or the context ends first.
-func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func() (T, error)) (T, error) {
+func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func(reqInfo) (T, error)) (T, error) {
 	p := c.plan(op, write)
+	c.s.mu.Lock()
+	c.s.nextReq++
+	id := c.s.nextReq
+	c.s.mu.Unlock()
 	if p.throttle {
 		var zero T
 		t := time.NewTimer(p.there + p.back)
@@ -357,8 +442,9 @@ func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func
 		}
 	}
 	type answer struct {
-		out T
-		err error
+		out     T
+		err     error
+		attempt int
 	}
 	done := make(chan answer, 1)
 	c.s.inflight.Go(func() {
@@ -366,10 +452,12 @@ func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func
 		if p.lose || c.isDead() {
 			return
 		}
-		out, err := apply()
+		attempt := 1
+		out, err := apply(reqInfo{c, id, attempt})
 		if p.duplicate {
 			time.Sleep(p.again)
-			out, err = apply()
+			attempt = 2
+			out, err = apply(reqInfo{c, id, attempt})
 		}
 		if p.loseAnswer {
 			return
@@ -379,7 +467,7 @@ func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func
 			var zero T
 			out, err = zero, errors.New("sim: connection reset by peer")
 		}
-		done <- answer{out, err}
+		done <- answer{out, err, attempt}
 	})
 	// A caller without a deadline (upstream's client sets none) still gets
 	// an answer eventually: the SDK's HTTP client gives up on a lost
@@ -391,6 +479,9 @@ func call[T any](ctx context.Context, c *Conn, op string, write bool, apply func
 	}
 	select {
 	case a := <-done:
+		if c.s.Trace != nil && op == "GetItem" && a.err == nil {
+			c.s.Trace(Event{Kind: EvReply, Tag: c.Tag, Req: id, Attempt: a.attempt, At: time.Now()})
+		}
 		return a.out, a.err
 	case <-ctx.Done():
 		var zero T
@@ -407,27 +498,27 @@ func (e *timeoutError) Unwrap() error { return e.err }
 
 // GetItem implements the lock client's DynamoDBClient.
 func (c *Conn) GetItem(ctx context.Context, in *dynamodb.GetItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error) {
-	return call(ctx, c, "GetItem", false, func() (*dynamodb.GetItemOutput, error) { return c.s.get(in) })
+	return call(ctx, c, "GetItem", false, func(ri reqInfo) (*dynamodb.GetItemOutput, error) { return c.s.get(in, ri) })
 }
 
 // PutItem implements the lock client's DynamoDBClient.
 func (c *Conn) PutItem(ctx context.Context, in *dynamodb.PutItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.PutItemOutput, error) {
-	return call(ctx, c, "PutItem", true, func() (*dynamodb.PutItemOutput, error) { return c.s.put(in) })
+	return call(ctx, c, "PutItem", true, func(ri reqInfo) (*dynamodb.PutItemOutput, error) { return c.s.put(in, ri) })
 }
 
 // TransactWriteItems implements the lock client's TransactionalDynamoDBClient.
 func (c *Conn) TransactWriteItems(ctx context.Context, in *dynamodb.TransactWriteItemsInput, _ ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error) {
-	return call(ctx, c, "TransactWriteItems", true, func() (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in) })
+	return call(ctx, c, "TransactWriteItems", true, func(ri reqInfo) (*dynamodb.TransactWriteItemsOutput, error) { return c.s.transact(in, ri) })
 }
 
 // UpdateItem is used only by upstream dynamolock (heartbeats, releases).
 func (c *Conn) UpdateItem(ctx context.Context, in *dynamodb.UpdateItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.UpdateItemOutput, error) {
-	return call(ctx, c, "UpdateItem", true, func() (*dynamodb.UpdateItemOutput, error) { return c.s.update(in) })
+	return call(ctx, c, "UpdateItem", true, func(reqInfo) (*dynamodb.UpdateItemOutput, error) { return c.s.update(in) })
 }
 
 // DeleteItem is used only by upstream dynamolock (delete on release).
 func (c *Conn) DeleteItem(ctx context.Context, in *dynamodb.DeleteItemInput, _ ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error) {
-	return call(ctx, c, "DeleteItem", true, func() (*dynamodb.DeleteItemOutput, error) { return c.s.delete(in) })
+	return call(ctx, c, "DeleteItem", true, func(reqInfo) (*dynamodb.DeleteItemOutput, error) { return c.s.delete(in) })
 }
 
 func (s *Store) conditionFailed(cur map[string]types.AttributeValue, rv types.ReturnValuesOnConditionCheckFailure) error {

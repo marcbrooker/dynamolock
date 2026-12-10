@@ -84,6 +84,10 @@ type Client struct {
 	clock    clock
 	newNonce func() uint64
 
+	// stepTrace, if set, sees every core step (monitor_test.go). It is a
+	// test hook: nil, and one nil check per step, in production.
+	stepTrace func(me uint64, s core.State, ev core.Event, now, nonce uint64, r core.Result)
+
 	// The sessions holding a lock. A client may hold several sessions on one
 	// key, each acquired like another client's: the core tells sessions
 	// apart by fence and nonce, not by owner id (docs/spec.md 1.1).
@@ -298,6 +302,11 @@ func withClock(clk func() time.Duration, owner uint64, nonce func() uint64) Clie
 			c.newNonce = nonce
 		}
 	}
+}
+
+// withStepTrace installs a hook that sees every core step.
+func withStepTrace(f func(me uint64, s core.State, ev core.Event, now, nonce uint64, r core.Result)) ClientOption {
+	return func(c *Client) { c.stepTrace = f }
 }
 
 // AcquireLockOption allows to change how the lock is actually held by the

@@ -62,6 +62,11 @@ type simParams struct {
 	// lands up to actPause after its check (above pause breaks A3).
 	driftPPM uint64
 	actPause time.Duration
+
+	// mon, if set, records the run's trace for the model monitor
+	// (monitor_test.go). A monitored run's clients have exact clocks and keep
+	// their slot's owner id (slot+1) across restarts.
+	mon *monRecorder
 }
 
 func defaultSimParams() simParams {
@@ -113,11 +118,14 @@ func runWorkload(t *testing.T, seed uint64, p simParams) []string {
 		store := sim.NewStore(seed, "locks", "key", p.faults)
 		log := &simLog{}
 		start := time.Now()
+		if p.mon != nil {
+			p.mon.attach(store, start)
+		}
 		end := start.Add(p.duration)
 		var wg sync.WaitGroup
 		for i := range p.clients {
 			rng := rand.New(rand.NewPCG(seed, uint64(i)+1))
-			wg.Go(func() { simClient(t, rng, store, log, key, p, end) })
+			wg.Go(func() { simClient(t, rng, store, log, key, p, end, i) })
 		}
 		wg.Wait()
 		store.Drain()
@@ -136,8 +144,8 @@ func runWorkload(t *testing.T, seed uint64, p simParams) []string {
 
 // simClient is one client slot: it runs a client until it crashes, then
 // starts a new one (a new process: new owner id, no memory), until end.
-func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key string, p simParams, end time.Time) {
-	for time.Now().Before(end) {
+func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key string, p simParams, end time.Time, slot int) {
+	for inc := 1; time.Now().Before(end); inc++ {
 		conn := store.Connect()
 		drift := 1 + float64(int64(rng.Uint64N(2*p.driftPPM+1))-int64(p.driftPPM))/1e6
 		origin := time.Now()
@@ -149,27 +157,46 @@ func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key 
 			defer nmu.Unlock()
 			return nonceRng.Uint64() >> 1
 		}
-		c, err := New(conn, "locks",
+		owner := 1 + rng.Uint64N(1<<62)
+		opts := []ClientOption{
 			WithLeaseDuration(p.lease), WithHeartbeatPeriod(p.heartbeat),
 			WithMaxPause(p.pause), WithMaxClockRateError(p.ppm),
-			withClock(clk, 1+rng.Uint64N(1<<62), nonce))
+		}
+		if p.mon != nil {
+			conn.Tag = slot
+			origin = p.mon.origin()
+			clk = func() time.Duration { return time.Since(origin) }
+			owner = uint64(slot) + 1
+			opts = append(opts, withStepTrace(p.mon.stepHook(slot, inc)))
+		}
+		c, err := New(conn, "locks", append(opts, withClock(clk, owner, nonce))...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		crashAt := time.Now().Add(time.Duration(rng.Int64N(int64(40 * time.Second))))
 		for time.Now().Before(end) && time.Now().Before(crashAt) {
-			simSession(c, conn, rng, log, key, p, crashAt)
+			live := simSession(c, conn, rng, log, key, p, crashAt)
 			time.Sleep(time.Duration(rng.Int64N(int64(2 * time.Second))))
+			if live && p.mon != nil {
+				// The model has one session per client. A session still
+				// holding (never released) would run beside the next
+				// one, so the client stops here, as if it crashed.
+				break
+			}
 		}
 		// Crash: the network path dies, and the process stops using it.
 		conn.Kill()
+		if p.mon != nil {
+			p.mon.crash(slot, inc)
+		}
 		_ = c.Close(context.Background())
 	}
 }
 
 // simSession acquires the lock once and, if it gets it, acts on it until it
-// releases it, loses it, or crashes.
-func simSession(c *Client, conn *sim.Conn, rng *rand.Rand, log *simLog, key string, p simParams, crashAt time.Time) {
+// releases it, loses it, or crashes. It reports whether the session is still
+// running: held, and neither released nor ended.
+func simSession(c *Client, conn *sim.Conn, rng *rand.Rand, log *simLog, key string, p simParams, crashAt time.Time) (live bool) {
 	wait := time.Duration(rng.Int64N(int64(5 * time.Second)))
 	opts := []AcquireLockOption{WithAdditionalTimeToWaitForLock(wait + time.Millisecond)}
 	if rng.IntN(4) == 0 {
@@ -231,6 +258,7 @@ func simSession(c *Client, conn *sim.Conn, rng *rand.Rand, log *simLog, key stri
 	if time.Now().Before(crashAt) && rng.IntN(4) != 0 {
 		_, _ = c.ReleaseLock(context.Background(), l)
 	}
+	return !l.isEnded()
 }
 
 // checkP1 is mutual exclusion (spec P1): every action a session took
