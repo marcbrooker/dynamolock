@@ -59,12 +59,86 @@ scripts/check-veil.sh          # all 11 runs; VEIL_MEM_GIB caps memory
 The gate fails on an unexpected violation, a mutation that no longer
 fails, a violation of the wrong property, or a missing or extra result.
 
+## Fencing at every size
+
+P2 (`fence_monotonic`: the store's fence never goes down), P3
+(`fenced_ordered`: fenced writes commit in non-decreasing fence order) and
+P4 (`owner_only`: a heartbeat or release write, in flight or delayed, that
+the store would apply is by the session the store names, at the store's
+fence) hold in every reachable state of the Veil model, for any number of
+sessions and with no bound on time, versions or nonces
+(`DynamoLockRefinement.reachable_fencing` and `reachable_owner_only` in
+`verification/refinement/DynamoLockRefinement/Invariants.lean`).
+
+The proof is an inductive invariant. `scripts/veil_spec.py` derives the
+module `Models.DynamoLock.Spec` from `Protocol.lean`: the model's text up to
+`#gen_spec`, without the model checks and the `state_constraint`s (which
+prune the model checker's search and are not part of the transition
+system), and with 48 invariant clauses added. With P2, P3 and P4 they hold
+initially and are preserved by each of the model's 22 actions. The clauses
+are ported from lease-client's 22, with these changes:
+
+- **Shared owner ids.** With `shareOwner` the store's owner field no longer
+  identifies a session, so lease-client's clauses that equate "the response
+  names me" with "the store's owner is me" become "the response names me
+  iff `shareOwner` or the store's owner is me". A session's heartbeat or
+  release can then only be shown to be its own through the fence and the
+  nonce. New clauses say that a fence names one session (while the store's
+  fence is the one a holder, a successful response, or a recognised
+  conflict or read carries, the store's owner is that session) and that
+  nonces are unique (every live nonce is below the counter, the live nonces
+  of different sessions differ, and a record written by a nonce a session
+  tracks names that session).
+- **`checkFence`.** The holder's conflict and resolve checks compare the
+  record's fence with the session's only when `checkFence` is on. The proof
+  makes it the module's one `assumption` (`check_fence`). Without it, the
+  model check of run 9 shows P4 fails.
+- **`fencedWrite`.** DynamoDB's fenced write is one atomic action, so
+  lease-client's clause about open fenced snapshots and its `fencedLocksRow`
+  assumption are gone.
+
+Every other theory constant is left free: `shareOwner`, `sdkRetries`,
+`fencing`, the other design flags (`stampAtSend`, `waitFromReceive`,
+`resolveByWriter`, `checkWriterOnConflict`), `holdMax`, `waitMin` and the
+bounds `maxTime`, `maxVer`, `maxNonce`. So P2, P3 and P4 hold whichever way
+those are set, timing assumptions included. The result keeps the model's
+shape: one outstanding request and one read per session, one timed-out write
+that may still land, and one earlier `Unknown` write the session tracks.
+
+There are 1,196 verification conditions: for the initial state and for each
+of the 22 actions, one per clause (48 invariant clauses and the three
+properties) and one that the action does not fail. Veil proves each with cvc5 and
+reconstructs the proof as a Lean term (`veil.smt.trust false`), so the
+Lean kernel checks them. `reachable_inv` assembles the generated theorems
+by induction over the transition system Veil assembles
+(`relationalTransitionSystem`, the one the refinement's run theorems use).
+The axiom audit (`DynamoLockRefinement/Audit.lean`) shows `propext`,
+`Classical.choice` and `Quot.sound` only, and no `sorry`.
+
+```sh
+python3.12 scripts/check-veil-invariants.py --keep   # the invariant alone: ~19 min, 19.5 GiB peak
+scripts/check-refinement.sh                         # the Lean proofs that use it, and the axiom audit
+```
+
+`check-veil-invariants.py` fails if any verification condition fails, if a
+proof was not reconstructed, or if a proof uses `sorry`. `--keep` keeps the
+build products, which `check-refinement.sh` imports (otherwise it rebuilds
+them).
+
+## What is proved with an SMT solver
+
+Nothing here trusts cvc5's answers: every verification condition above is
+reconstructed and kernel-checked. P1 (mutual exclusion) and P5 (no spurious
+loss) are not proved at every size for this model. lease-client proves them
+for its own model with cvc5's answers trusted (a 95-clause P1 invariant, 2,736
+verification conditions that Lean could not rebuild proofs for in two
+hours). Porting that invariant to shared owner ids is the remaining step for
+them; on the checked instances above they are model-checked only.
+
 ## Limits
 
-- Model checking is exhaustive only within the instance's bounds.
-  lease-client proves P1-P5 for every size by inductive invariants; those
-  proofs are for its model, which differs from this one by the shared-owner
-  generalisation, and are not repeated here.
+- Model checking is exhaustive only within the instance's bounds. P2, P3
+  and P4 are also proved at every size (above); P1 and P5 are not.
 - The link from the Go core to this model is not yet proved. The core is
   proved equal, function by function, to its Lean model
   (`verification/goose`), and tested identical to lease-client's Rust core,
