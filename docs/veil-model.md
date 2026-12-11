@@ -94,7 +94,11 @@ are ported from lease-client's 22, with these changes:
 - **`checkFence`.** The holder's conflict and resolve checks compare the
   record's fence with the session's only when `checkFence` is on. The proof
   makes it the module's one `assumption` (`check_fence`). Without it, the
-  model check of run 9 shows P4 fails.
+  model check of run 9 shows P4 fails, and the invariant is no longer
+  inductive: with the assumption removed (and cvc5's answers trusted, for
+  speed), 6 of 1,196 verification conditions fail, all in `recvHeartbeat`
+  and `recvHeartbeatResolve` (the holder's view of its record:
+  `holder_view`, `holder_record_owner`, `fence_le_myver`).
 - **`fencedWrite`.** DynamoDB's fenced write is one atomic action, so
   lease-client's clause about open fenced snapshots and its `fencedLocksRow`
   assumption are gone.
