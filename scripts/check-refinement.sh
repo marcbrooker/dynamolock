@@ -2,7 +2,9 @@
 # Builds the Lean proofs over the Veil protocol model in the Veil workspace
 # (target/veil, Lean 4.35.0), DynamoLockRefinement/Audit.lean and everything
 # it imports (the inductive invariant for P2, P3 and P4,
-# DynamoLockRefinement/Invariants.lean), then audits their axioms.
+# DynamoLockRefinement/Invariants.lean, and the refinement from the Go core's
+# model to the Veil model, Simulation.lean and Runs.lean), then audits their
+# axioms.
 #
 # The Veil model is imported as `Models.DynamoLock.Spec`, which
 # scripts/veil_spec.py derives from verification/veil/DynamoLock/Protocol.lean:
@@ -25,6 +27,11 @@ VEIL_SRC="${DYNAMOLOCK_VEIL:-$HOME/.cache/unveil/skill/7277d7f05700-$arch-$os}"
 WS="${DYNAMOLOCK_VEIL_WS:-$ROOT/target/veil}"
 PY="${PYTHON:-$(command -v python3.12 || command -v python3.11 || command -v python3)}"
 export PATH="$HOME/.elan/bin:$PATH"
+
+# The Go core's model is used through a textual copy
+# (DynamoLockRefinement/Model.lean), because it is built on Perennial, which
+# is on Lean 4.36; check the copy first.
+"$PY" "$ROOT/scripts/check-model-copy.py"
 
 if [[ ! -f "$WS/lakefile.lean" ]]; then
   mkdir -p "$(dirname "$WS")"

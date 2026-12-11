@@ -139,8 +139,6 @@ them; on the checked instances above they are model-checked only.
 
 - Model checking is exhaustive only within the instance's bounds. P2, P3
   and P4 are also proved at every size (above); P1 and P5 are not.
-- The link from the Go core to this model is not yet proved. The core is
-  proved equal, function by function, to its Lean model
-  (`verification/goose`), and tested identical to lease-client's Rust core,
-  which lease-client proves refines its Veil model; a refinement proof from
-  `DynamoLock.M.step` to this model's transitions is the remaining step.
+- The Go core's Lean model (`DynamoLock.M.step`) is proved to refine this
+  model's session (`docs/refinement.md`), through a textual copy of the Go
+  model that a script, not Lean, checks against the original.
