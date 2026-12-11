@@ -48,7 +48,7 @@ issues fenced writes; and releases, or not.
 | P1 | every action a session took because `IsExpired` was false landed before the store applied any later session's acquisition |
 | P2 | each acquisition the store applies has a fence above every earlier one; every fence `AcquireLock` reports is one the store applied for that client |
 | P3 | the fences of applied fenced writes never decrease |
-| P8 | `AcquireLock` returns within its deadline plus one RPC timeout, in the client's time |
+| P8 | `AcquireLock` returns within its deadline plus one RPC timeout, in the client's time; and no client steps its core 10,000 times at one clock reading (a busy loop, which under `synctest` would otherwise hang the run) |
 | A5 | every read is consistent |
 
 Over 500 seeds: 11,626 acquisitions, 218,401 actions and 19,453 applied
@@ -92,7 +92,7 @@ A run on 2026-12-10 (200 seeds per workload run; all nine caught):
 | `core-renew-at-answer`: a renewed lease dates from the answer, not the send time | `TestSelfCheckingWorkload` | P1 | 9 |
 | `core-observe-keeps-timer`: `observe` keeps the old wait timer when the version changed | `TestSelfCheckingWorkload` | P1 | 9 |
 | `core-resolve-from-read`: a resolved heartbeat dates the lease from the resolving read | `TestSelfCheckingWorkload` | P1 | 8 |
-| `core-decide-no-deadline`: `decide` ignores the deadline | `TestSelfCheckingWorkload` | hang (below) | 139 |
+| `core-decide-no-deadline`: `decide` ignores the deadline | `TestSelfCheckingWorkload` | P8 busy loop (below) | 16 |
 | `core-fence-not-bumped`: an acquiring write's fence is the observed version | `TestSelfCheckingWorkload` | P2 | 9 |
 | `driver-hold-equals-lease`: hold window equals the lease | `TestSelfCheckingWorkload` | P1 | 10 |
 | `driver-cas-unknown-as-ok`: a write with no answer is reported as applied | `TestSelfCheckingWorkload` | P1 | 12 |
@@ -114,11 +114,15 @@ What the first run found:
   slower answers and more partitions both mutants still survived; the short
   heartbeat is what exposed them. The unmutated workload still passes 1,000
   seeds.
-- `core-decide-no-deadline` is caught only as a hang. Past the deadline the
-  wake-up is already due, so the waiter spins without letting simulated time
-  advance, and the run is killed by the `go test` timeout (120 s for this
-  mutant). The workload's P8 check never gets to run. The script accepts
-  this for this mutant by naming the timeout as the expected failure.
+- `core-decide-no-deadline` was at first caught only as a hang. Past the
+  deadline the wake-up is already due, so the waiter spins without letting
+  simulated time advance, and the run was killed by the `go test` timeout
+  after 136 s. The deadline half of P8 never got to run. The workload now
+  steps every client's core through a watchdog (`busyLoopWatchdog` in
+  `sim_test.go`) that panics with a P8 violation once a client takes 10,000
+  steps at one clock reading, so the mutant fails in 16 s with
+  `P8: busy loop`. A panic is the only way out: the spinning goroutine is
+  inside the driver.
 - `driver-expired-ignores-end` survived the workload, and rightly: after a
   fatal store error the session ends but its hold window still runs, so
   acting is still safe by P1 and `IsExpired` is only more conservative. It

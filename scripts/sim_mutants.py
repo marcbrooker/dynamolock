@@ -93,8 +93,9 @@ MUTANTS = [
 	if mayWrite(cfg, obs, now) {""",
         """	if mayWrite(cfg, obs, now) {""",
         # Past the deadline the waiter's wake-up is already due, so it spins
-        # without letting simulated time advance: the run hangs.
-        WORKLOAD, "panic: test timed out", timeout=120,
+        # without letting simulated time advance. The workload's busy-loop
+        # watchdog stops it (sim_test.go, busyLoopWatchdog).
+        WORKLOAD, "P8: busy loop", timeout=120,
     ),
     Mutant(
         "core-fence-not-bumped",

@@ -43,6 +43,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"cirello.io/dynamolock/v5/internal/core"
 	"cirello.io/dynamolock/v5/internal/sim"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
@@ -179,13 +180,15 @@ func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key 
 			WithLeaseDuration(p.lease), WithHeartbeatPeriod(heartbeat),
 			WithMaxPause(p.pause), WithMaxClockRateError(p.ppm),
 		}
+		var monHook func(uint64, core.State, core.Event, uint64, uint64, core.Result)
 		if p.mon != nil {
 			conn.Tag = slot
 			origin = p.mon.origin()
 			clk = func() time.Duration { return time.Since(origin) }
 			owner = uint64(slot) + 1
-			opts = append(opts, withStepTrace(p.mon.stepHook(slot, inc)))
+			monHook = p.mon.stepHook(slot, inc)
 		}
+		opts = append(opts, withStepTrace(busyLoopWatchdog(monHook)))
 		c, err := New(conn, "locks", append(opts, withClock(clk, owner, nonce))...)
 		if err != nil {
 			t.Fatal(err)
@@ -207,6 +210,37 @@ func simClient(t *testing.T, rng *rand.Rand, store *sim.Store, log *simLog, key 
 			p.mon.crash(slot, inc)
 		}
 		_ = c.Close(context.Background())
+	}
+}
+
+// busyLoopSteps is how many core steps one client may take at a single
+// clock reading. A healthy client takes a handful: an event and its reply,
+// per session. Under synctest a busy loop never lets time advance, so
+// without this check it hangs the run instead of failing it.
+const busyLoopSteps = 10000
+
+// busyLoopWatchdog returns a step hook that panics with a P8 violation when
+// a client's core is stepped busyLoopSteps times at one clock reading, and
+// otherwise passes each step on to next (if set). A panic is the only way
+// out of the loop: the spinning goroutine is inside the driver.
+func busyLoopWatchdog(next func(uint64, core.State, core.Event, uint64, uint64, core.Result)) func(uint64, core.State, core.Event, uint64, uint64, core.Result) {
+	var mu sync.Mutex
+	var at uint64
+	n := 0
+	return func(me uint64, s core.State, ev core.Event, now, nonce uint64, r core.Result) {
+		mu.Lock()
+		if now != at {
+			at, n = now, 0
+		}
+		n++
+		spun := n >= busyLoopSteps
+		mu.Unlock()
+		if spun {
+			panic(fmt.Sprintf("P8: busy loop: client %d stepped its core %d times at time %d ms without time advancing", me, busyLoopSteps, now))
+		}
+		if next != nil {
+			next(me, s, ev, now, nonce, r)
+		}
 	}
 }
 
