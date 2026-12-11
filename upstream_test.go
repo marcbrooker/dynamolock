@@ -433,3 +433,66 @@ func TestUpstreamScenariosOnFork(t *testing.T) {
 		})
 	})
 }
+
+// issue446Upstream runs upstream's session monitor for a holder cut off from
+// the store right after it acquired (the issue's setting, in real time and
+// scaled down: a 2 s lease, 500 ms heartbeats). It reports when the callback
+// ran (zero if never), how often, and when IsExpired turned true. It does
+// not run under synctest: upstream's monitor waits on the Lock's semaphore
+// (a plain mutex, held across the heartbeat's request), which a bubble
+// treats as never idle.
+func issue446Upstream(t *testing.T, safe time.Duration) (acquired, fired, expired time.Time, calls int) {
+	t.Helper()
+	store := sim.NewStore(1, "locks", "key", sim.Faults{})
+	conn := store.Connect()
+	c, err := upstream.New(conn, "locks", upstream.WithLeaseDuration(2*time.Second),
+		upstream.WithHeartbeatPeriod(500*time.Millisecond), upstream.WithOwnerName("a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	l, err := c.AcquireLock(context.Background(), "k", upstream.WithSessionMonitor(safe, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		fired = time.Now()
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	acquired = time.Now()
+	conn.Cut(time.Hour)
+	for {
+		if e, ok := l.TryIsExpired(); ok && e {
+			expired = time.Now()
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	return acquired, fired, expired, calls
+}
+
+// Upstream issue #446 (closed as a question): with the issue's setting, a
+// safe time equal to the lease, upstream's callback never runs when the
+// holder is cut off from the store. Upstream's monitor fires safeTime after
+// the last successful heartbeat, which is no earlier than the lease's end,
+// and then sees the lease expired and returns. With a smaller safe time the
+// callback can also be late or missing: the monitor waits on the Lock's
+// semaphore, which the in-flight heartbeat holds (U9), so it can lose the
+// race to the next heartbeat until the lease has expired (seen with a safe
+// time of half the lease: one run fired 0.5 s late, one never fired). That
+// case is racy and not asserted. Runs in real time (about 3 s), see
+// issue446Upstream.
+func TestUpstreamIssue446NeverFires(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real-time test")
+	}
+	_, fired, expired, calls := issue446Upstream(t, 2*time.Second)
+	if calls != 0 {
+		t.Fatalf("#446 no longer reproduces: callback ran %d times, at %v (expired %v)", calls, fired, expired)
+	}
+	t.Logf("safe time = lease: the callback never ran; IsExpired turned true")
+}

@@ -442,6 +442,29 @@ does not.
   U8 (`TestUpstreamU8StaleReleaseStopsHeartbeats`), U9
   (`TestUpstreamU9IsExpiredBlocksOnHeartbeat`), and upstream issue #280
   (`TestUpstreamIssue280SpuriousLoss`: closed upstream, still present).
+- **Confirmed, upstream #446** (`TestUpstreamIssue446NeverFires`, real time,
+  about 3 s): with a safe time equal to the lease, as in the issue, the
+  session monitor's callback never runs for a holder cut off from the store.
+  Upstream fires `safeTime` after the last successful heartbeat, which is
+  not before the lease ends. With a smaller safe time the callback can be
+  late or missing, because the monitor waits on the Lock's semaphore that
+  the in-flight heartbeat holds (U9); not asserted, racy. It cannot run
+  under synctest: that wait is a plain mutex, so the bubble never idles.
+- **Fork, #446** (`TestIssue446SessionMonitorFiresUnderPartition`,
+  `TestIssue446SessionMonitorQuiet`): a holder cut off (`Cut` or `Kill`)
+  gets the callback once, `HoldWindow - safeTime` after acquiring and before
+  `IsExpired` turns true; no call for a healthy, released or closed
+  session. The fork's `safeTime` is the time left in the hold window, not
+  the time since the last heartbeat.
+- **Fork, #560 and #15** (`TestIssueGoroutinesExitWhenSessionEnds`): the
+  session goroutine and the monitor goroutine exit when the session is
+  released, the client closed, the lease expires with a heartbeat
+  unresolved, or another client takes over; checked by goroutine count
+  inside the bubble. Removing the monitor's `<-l.done` case makes it fail.
+- **P10 fuzzing** (`FuzzDecode`, `store_fuzz_test.go`): `decode` returns a
+  `*DecodeError` or a valid item (fields in range, fence <= version, no
+  reserved attribute in `extra`), and `decode(encode(x)) == x`. A 120 s run
+  (9.2 M executions) found nothing.
 - The Veil model's runs 4, 7 and 9 are U1, U2 and U4 as protocol
   counterexamples (`docs/veil-model.md`).
 
