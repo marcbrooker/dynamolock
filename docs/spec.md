@@ -21,7 +21,7 @@ Rust:
 | Core in Lean | `verification/goose` | the core translated by Goose (Perennial, Lean branch), with Hoare-triple proofs |
 | Workload | `sim_test.go`, `internal/sim` | a self-checking workload (SCW) run as a seeded simulation (`docs/simulation.md`) |
 | Protocol model | `verification/veil` | Veil model of sessions, a linearizable store, real time and faults (`docs/veil-model.md`) |
-| Refinement | not yet done | the core's step function implements the Veil model's session |
+| Refinement | `verification/refinement` | the core's step function implements the Veil model's session (`docs/refinement.md`) |
 
 Layer tags used below: **G** is a Lean proof about the Goose translation of
 the Go core, **V** is the Veil model (model checks and inductive
@@ -523,3 +523,7 @@ The proofs do not cover, and the system trusts:
 - The hypotheses of the refinement (that events reflect what the store
   returned, that the core's clock is the model's time, fresh nonces), tested
   by S.
+- The link between the Go core's Lean model (Lean 4.36, Perennial) and the
+  copy the refinement uses (Lean 4.35, Veil): `scripts/check-model-copy.py`
+  checks the copy is the same text over structures with Goose's field
+  lists; Lean does not (`docs/refinement.md`).
