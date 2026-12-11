@@ -5,12 +5,22 @@ on `sorryAx` or on any axiom other than `propext`, `Classical.choice` and
 -/
 import DynamoLockRefinement.Invariants
 import DynamoLockRefinement.Simulation
+import DynamoLockRefinement.Runs
 
 #print axioms DynamoLockRefinement.step_sim
 #print axioms DynamoLockRefinement.decide_sim
 #print axioms DynamoLockRefinement.own_of_ownWrite
 #print axioms DynamoLockRefinement.not_own_of_ownWrite
 #print axioms DynamoLockRefinement.is_valid_sim
+#print axioms DynamoLockRefinement.env_same
+#print axioms DynamoLockRefinement.next_split
+#print axioms DynamoLockRefinement.run_R
+#print axioms DynamoLockRefinement.run_reachable
+#print axioms DynamoLockRefinement.run_core
+#print axioms DynamoLockRefinement.run_restart
+#print axioms DynamoLockRefinement.run_is_valid
+#print axioms DynamoLockRefinement.run_fencing
+#print axioms DynamoLockRefinement.run_owner_only
 #print axioms DynamoLockRefinement.reachable_inv
 #print axioms DynamoLockRefinement.sys_assumptions_iff
 #print axioms DynamoLockRefinement.reachable_fencing

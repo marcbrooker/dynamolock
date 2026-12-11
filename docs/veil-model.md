@@ -68,7 +68,9 @@ the store would apply is by the session the store names, at the store's
 fence) hold in every reachable state of the Veil model, for any number of
 sessions and with no bound on time, versions or nonces
 (`DynamoLockRefinement.reachable_fencing` and `reachable_owner_only` in
-`verification/refinement/DynamoLockRefinement/Invariants.lean`).
+`verification/refinement/DynamoLockRefinement/Invariants.lean`). With the
+refinement's run theorem they hold in every model state along every run of
+the Go core (`run_fencing`, `run_owner_only`, `docs/refinement.md`).
 
 The proof is an inductive invariant. `scripts/veil_spec.py` derives the
 module `Models.DynamoLock.Spec` from `Protocol.lean`: the model's text up to

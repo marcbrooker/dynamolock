@@ -115,6 +115,54 @@ One-line changes to the Go model's Lean copy make `step_sim` fail:
   goes through. This one breaks the proof script's structure as well as its
   argument, so it is weaker evidence than the first.
 
+### Whole runs
+
+`DynamoLockRefinement/Runs.lean` lifts `step_sim` to runs. `Run th cfg me c`
+is a joint system whose states pair a core state with a Veil state. Session
+`c` is the Go core with owner id `me`, and the Veil model plays everything
+else. It has five moves:
+
+- `init`: a fresh core (`mkIdle`) with an initial model state.
+- `env`: any model action that is not one of session `c`'s own: the store
+  answering or applying a late write, the SDK's retry, `tick`, fenced writes
+  (the application issues those, not the core), and every action of every
+  other session, whether of this process (same `me`, with `shareOwner`) or
+  another.
+- `core`: `step` on an event the model's response slots agree with (`E`),
+  at the model's time and with its next nonce. The model follows with
+  session `c`'s actions.
+- `restart`: the process dies and starts again with a fresh core, and the
+  model takes `crash`, which parks any in-flight write as one that can
+  still land.
+- `restartIdle`: the same while the model session is idle, which the model
+  sees as no step.
+
+The theorems:
+
+- `env_same` is the frame lemma: no environment action changes any field of
+  `c` that `R` reads. A check that its proof constrains something: adding
+  the response bit `rsOk` to what the environment must preserve makes it
+  fail, at exactly `storeApply` and `sdkRetry`.
+- `next_split`: every action of the model Veil assembles (all 22 labels) is
+  one of `c`'s or an environment action, so `env` leaves nothing out.
+- `run_core`: from any point of a run, a core step on such an event is
+  matched by the model, so the run continues. `run_restart`: a restart is
+  always possible.
+- `run_R` and `run_reachable`: every state of every run is related by `R`,
+  and its model state is reachable in Veil's assembled transition system.
+- `run_is_valid`: on a run, the core's `isValid` implies the model's
+  `valid` in a reachable state, the predicate P1 is stated over.
+- `run_fencing` and `run_owner_only`: every model state along every run of
+  the core satisfies P2 and P3, and P4, given `checkFence` (which `Good`
+  also requires). These combine `run_reachable` with the inductive
+  invariant (`reachable_fencing`, `reachable_owner_only`,
+  `docs/veil-model.md`), so they hold for any number of sessions and with
+  no bound on time, versions or nonces.
+
+Together these say that every run of the core, in any environment the
+model allows, is matched step by step by a run of the model, and that the
+fencing properties hold along it.
+
 ## The Lean version split, and the textual link
 
 The Go core's model is built on Perennial, on Lean 4.36. The Veil workspace
@@ -164,6 +212,22 @@ outside the core.
 - **`Good`.** Every design flag on, `waitMin` equal to the lease, and (for
   `is_valid_sim`) `holdMax` equal to the hold window.
 
+## What is not covered
+
+- **P1 and P5 along runs.** `run_is_valid` takes a run to a reachable model
+  state where the core's valid lease is the model's `valid`, but P1 (and
+  P5) are only model-checked on bounded instances for this model, not
+  proved at every size (`docs/veil-model.md`), so no run theorem for them is
+  stated.
+- **Environments the model cannot produce.** A run's environment is the
+  model's, which keeps one timed-out write per session. A real network can
+  deliver an older timed-out write after a newer one also timed out; the
+  run theorems say nothing about such runs.
+- **Several cores in one run.** lease-client's `MultiRun` (a core at every
+  session of a set) is not ported. Each core is on a `Run` of its own,
+  where the other cores' model actions are environment actions, but the
+  joint statement is not written down.
+
 ## Running it
 
 ```sh
@@ -190,4 +254,8 @@ and its imports.
 - `DynamoLockRefinement/Relation.lean`: `R`, `E`, `CmdR`, `Good`, `Sim`.
 - `DynamoLockRefinement/Simulation.lean`: `decide_sim`, the own-write lemmas,
   one lemma per core state, `step_sim` and `is_valid_sim`.
+- `DynamoLockRefinement/Runs.lean`: the joint system `Run`, the frame lemma
+  `env_same`, `next_split`, and the run theorems (`run_core`,
+  `run_restart`, `run_R`, `run_reachable`, `run_is_valid`, `run_fencing`,
+  `run_owner_only`).
 - `DynamoLockRefinement/Audit.lean`: axiom audit.
