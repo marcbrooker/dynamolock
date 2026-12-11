@@ -6,6 +6,7 @@ on `sorryAx` or on any axiom other than `propext`, `Classical.choice` and
 import DynamoLockRefinement.Invariants
 import DynamoLockRefinement.Simulation
 import DynamoLockRefinement.Runs
+import DynamoLockRefinement.MultiRuns
 
 #print axioms DynamoLockRefinement.step_sim
 #print axioms DynamoLockRefinement.decide_sim
@@ -21,6 +22,12 @@ import DynamoLockRefinement.Runs
 #print axioms DynamoLockRefinement.run_is_valid
 #print axioms DynamoLockRefinement.run_fencing
 #print axioms DynamoLockRefinement.run_owner_only
+#print axioms DynamoLockRefinement.multiRun_run
+#print axioms DynamoLockRefinement.multiRun_R
+#print axioms DynamoLockRefinement.multiRun_reachable
+#print axioms DynamoLockRefinement.multiRun_is_valid
+#print axioms DynamoLockRefinement.multiRun_fencing
+#print axioms DynamoLockRefinement.multiRun_owner_only
 #print axioms DynamoLockRefinement.reachable_inv
 #print axioms DynamoLockRefinement.sys_assumptions_iff
 #print axioms DynamoLockRefinement.reachable_fencing

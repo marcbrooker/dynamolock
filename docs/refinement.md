@@ -163,6 +163,16 @@ Together these say that every run of the core, in any environment the
 model allows, is matched step by step by a run of the model, and that the
 fencing properties hold along it.
 
+`MultiRuns.lean` (after lease-client's) puts a Go core at every session in
+a set `Cores`, session `c` with its own configuration `cfg c` and owner id
+`me c`. The model plays the store, the network, the clock, fenced writes
+and the sessions outside `Cores`. One core's step is followed by its
+session's own model actions, which are environment actions to every other
+core. `multiRun_run` projects a multi-core run onto a `Run` for each of its
+cores, so the run theorems carry over to all of them at once:
+`multiRun_R`, `multiRun_reachable`, `multiRun_is_valid`,
+`multiRun_fencing` and `multiRun_owner_only`.
+
 ## The Lean version split, and the textual link
 
 The Go core's model is built on Perennial, on Lean 4.36. The Veil workspace
@@ -223,10 +233,6 @@ outside the core.
   model's, which keeps one timed-out write per session. A real network can
   deliver an older timed-out write after a newer one also timed out; the
   run theorems say nothing about such runs.
-- **Several cores in one run.** lease-client's `MultiRun` (a core at every
-  session of a set) is not ported. Each core is on a `Run` of its own,
-  where the other cores' model actions are environment actions, but the
-  joint statement is not written down.
 
 ## Running it
 
@@ -258,4 +264,8 @@ and its imports.
   `env_same`, `next_split`, and the run theorems (`run_core`,
   `run_restart`, `run_R`, `run_reachable`, `run_is_valid`, `run_fencing`,
   `run_owner_only`).
+- `DynamoLockRefinement/MultiRuns.lean`: the joint system with several cores,
+  `MultiRun`, and its theorems (`multiRun_run`, `multiRun_R`,
+  `multiRun_reachable`, `multiRun_is_valid`, `multiRun_fencing`,
+  `multiRun_owner_only`).
 - `DynamoLockRefinement/Audit.lean`: axiom audit.
