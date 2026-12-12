@@ -28,7 +28,11 @@ import (
 
 // Lock item properly speaking.
 type Lock struct {
+	// semaphore guards the fields below. It must never be held across a
+	// request to DynamoDB, so that IsExpired always answers promptly.
 	semaphore sync.Mutex
+	// requestMu serializes heartbeats and release, which send requests.
+	requestMu sync.Mutex
 
 	client       *Client
 	partitionKey string
