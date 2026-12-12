@@ -100,6 +100,15 @@ A run on 2026-12-12 (host with 64 cores; all 18 caught):
 | `model-nonce-check-dropped`: the model matches by owner alone (U4) | refinement | `own_of_ownWrite`, `not_own_of_ownWrite` (also `step_reading_sim`) | 21 |
 | `heartbeat-wrong-fence`: a heartbeat carries another fence (P4) | veil | `owner_only` | 390 |
 
+Two mutants of the driver obligation were added after the driver's event
+functions (`ReadEvent`, `CasEvent`, `RecordValid`) were merged, and run alone
+on 2026-12-12 (both caught):
+
+| Mutant | Kind | Failed in | Seconds |
+|---|---|---|---|
+| `cas-event-no-condition-check`: every condition failure with a record is a Conflict, even when the record satisfies the condition | goose | `CasEvent.wp_proof` | 405 |
+| `model-cas-event-no-condition-check`: the same in the model | refinement | `E_casEvent` | 70 |
+
 A `goose` mutant takes about 400 s because every proof in `Proof/Core.lean`
 rebuilds after the regenerated translation; the whole run took about 2 hours.
 Those mutants show the proofs tie `core.go` to the model line by line. The

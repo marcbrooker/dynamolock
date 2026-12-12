@@ -235,6 +235,24 @@ MUTANTS = [
         ["own_of_ownWrite", "not_own_of_ownWrite", "step_sim"],
     ),
     Mutant(
+        "cas-event-no-condition-check",
+        "the driver reports every condition failure with a record as a Conflict, "
+        "even one whose record satisfies the condition (E)",
+        "goose", CORE,
+        "		if ConditionHolds(hasExpect, expect, true, rec) {\n			return Event{Kind: EvCasUnknown}\n		}\n		return Event{Kind: EvCasConflict, Present: true, Rec: rec}",
+        "		return Event{Kind: EvCasConflict, Present: true, Rec: rec}",
+        ["CasEvent.wp_proof"],
+    ),
+    Mutant(
+        "model-cas-event-no-condition-check",
+        "the model of the driver's event reports a Conflict whose record satisfies "
+        "the condition: the driver obligation fails",
+        "refinement", MODEL,
+        "    if conditionHolds hasExpect expect true rc then Ev.mk_ evCasUnknown 0 false false zRecord\n    else Ev.mk_ evCasConflict 0 false true rc",
+        "    Ev.mk_ evCasConflict 0 false true rc",
+        ["E_casEvent"],
+    ),
+    Mutant(
         "heartbeat-wrong-fence",
         "a heartbeat carries a fence other than its session's (P4)",
         "veil", PROTOCOL,
