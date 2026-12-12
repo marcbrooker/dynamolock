@@ -42,6 +42,7 @@ type Lock struct {
 	lookupTime           time.Time
 	recordVersionNumber  string
 	leaseDuration        time.Duration
+	leaseMargin          time.Duration // only on locks this client holds; see WithLeaseMargin
 	additionalAttributes map[string]types.AttributeValue
 }
 
@@ -83,7 +84,7 @@ func (l *Lock) isExpired() bool {
 	if l.isReleased {
 		return true
 	}
-	return time.Since(l.lookupTime) > l.leaseDuration
+	return time.Since(l.lookupTime) > l.leaseDuration-l.leaseMargin
 }
 
 func (l *Lock) updateRVN(rvn string, lastUpdate time.Time, leaseDuration time.Duration) {

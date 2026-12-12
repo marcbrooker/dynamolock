@@ -88,6 +88,7 @@ type Client struct {
 
 	leaseDuration               time.Duration
 	heartbeatPeriod             time.Duration
+	leaseMargin                 time.Duration
 	ownerName                   string
 	locks                       internalsync.Map[string, *Lock]
 	sessionMonitorCancellations internalsync.Map[string, context.CancelFunc]
@@ -132,6 +133,11 @@ func New(dynamoDB DynamoDBClient, tableName string, opts ...ClientOption) (*Clie
 			"4+ times greater)")
 	}
 
+	if c.leaseMargin < 0 || c.leaseDuration-c.leaseMargin < 2*c.heartbeatPeriod {
+		return nil, errors.New("lease margin must not be negative, and the lease duration minus the margin " +
+			"must be at least twice the heartbeat period")
+	}
+
 	if c.heartbeatPeriod > 0 {
 		ctx, cancel := context.WithCancel(context.Background())
 		c.stopHeartbeat = cancel
@@ -166,6 +172,23 @@ func WithOwnerName(s string) ClientOption {
 // WithLeaseDuration defines how long should the lease be held.
 func WithLeaseDuration(d time.Duration) ClientOption {
 	return func(c *Client) { c.leaseDuration = d }
+}
+
+// WithLeaseMargin makes the client's own locks report themselves expired d
+// before their lease runs out. A waiter takes a lock over one full lease after
+// it first read it, so without a margin a holder that checked IsExpired and then
+// paused, or whose clock runs faster than the waiter's, can act after the
+// waiter has taken over. Set d to at least the largest pause between checking
+// a lock and acting on it, plus the largest clock-rate error over one lease.
+//
+// The margin applies to IsExpired, to IsAlmostExpired, to heartbeats (a lock
+// inside its margin is no longer renewed) and to session monitors, which do not
+// fire for a lock already inside its margin. Waiters are not affected: they
+// still wait a full lease, so every client that holds locks should set it. The
+// lease must remain at least twice the heartbeat period after the margin is
+// subtracted. The default is zero.
+func WithLeaseMargin(d time.Duration) ClientOption {
+	return func(c *Client) { c.leaseMargin = d }
 }
 
 // WithHeartbeatPeriod defines the frequency of the heartbeats. Set to zero to
@@ -572,6 +595,7 @@ func (c *Client) putLockItemAndStartSessionMonitor(
 		deleteLockOnRelease:  deleteLockOnRelease,
 		ownerName:            c.ownerName,
 		leaseDuration:        c.leaseDuration,
+		leaseMargin:          c.leaseMargin,
 		lookupTime:           lastUpdatedTime,
 		recordVersionNumber:  recordVersionNumber,
 		additionalAttributes: additionalAttributes,

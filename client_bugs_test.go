@@ -94,3 +94,90 @@ func TestIssue56(t *testing.T) {
 		t.Fatal("did not achieve expected count:", count)
 	}
 }
+
+// Without a margin, the holder's IsExpired turns true one lease after its
+// write and a waiter takes over one lease after its own read, a few
+// milliseconds apart. A holder that checked IsExpired and then paused (or whose
+// clock runs fast) acts while the waiter already holds the lock. WithLeaseMargin
+// makes the holder give up earlier than any waiter can take over.
+func TestLeaseMarginSeparatesHolderFromTakeover(t *testing.T) {
+	t.Parallel()
+	const (
+		table  = "locksLeaseMargin"
+		margin = 300 * time.Millisecond
+		pause  = margin / 2 // delay between the check and the action it guards
+	)
+	svc := dynamodb.NewFromConfig(defaultConfig(t))
+	newClient := func(name string, opts ...dynamolock.ClientOption) *dynamolock.Client {
+		t.Helper()
+		opts = append([]dynamolock.ClientOption{
+			dynamolock.WithLeaseDuration(time.Second),
+			dynamolock.DisableHeartbeat(),
+			dynamolock.WithOwnerName(name),
+		}, opts...)
+		c, err := dynamolock.New(svc, table, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close(context.Background()) })
+		return c
+	}
+	holder := newClient("holder", dynamolock.WithLeaseMargin(margin))
+	waiter := newClient("waiter")
+	_, _ = holder.CreateTable(context.Background(), table,
+		dynamolock.WithProvisionedThroughput(&types.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(100),
+			WriteCapacityUnits: aws.Int64(100),
+		}),
+	)
+
+	l, err := holder.AcquireLock(context.Background(), "k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		at  time.Time
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		_, err := waiter.AcquireLock(context.Background(), "k",
+			dynamolock.WithRefreshPeriod(10*time.Millisecond))
+		done <- result{time.Now(), err}
+	}()
+	var lastValid time.Time
+	for !l.IsExpired() {
+		lastValid = time.Now()
+		time.Sleep(time.Millisecond)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if lastValid.IsZero() {
+		t.Fatal("the holder's lock was expired from the start")
+	}
+	if !lastValid.Add(pause).Before(r.at) {
+		t.Fatalf("the holder's last valid check was only %v before the takeover; an action %v later overlaps it",
+			r.at.Sub(lastValid), pause)
+	}
+}
+
+func TestLeaseMarginValidation(t *testing.T) {
+	t.Parallel()
+	svc := dynamodb.NewFromConfig(defaultConfig(t))
+	for name, margin := range map[string]time.Duration{
+		"negative":             -time.Second,
+		"leaves too little":    9 * time.Second,
+		"as long as the lease": 10 * time.Second,
+	} {
+		_, err := dynamolock.New(svc, "locks",
+			dynamolock.WithLeaseDuration(10*time.Second),
+			dynamolock.WithHeartbeatPeriod(time.Second),
+			dynamolock.WithLeaseMargin(margin),
+		)
+		if err == nil {
+			t.Errorf("%s: accepted margin %v", name, margin)
+		}
+	}
+}
