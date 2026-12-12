@@ -215,7 +215,12 @@ outside the core.
   by the simulation, not proved.
 - **Clock.** The core's `now` equals the model's real time. That the
   model's single discrete clock is a sound abstraction of drifting clocks
-  read in milliseconds is argued (`docs/spec.md` 3.2), not proved here.
+  read in milliseconds is not proved here. What is proved, in
+  `verification/goose/DynamoLock/Proof/Clocks.lean`, is the timing
+  inequality that abstraction rests on (`docs/spec.md` 3.2): over real
+  time and clocks within `[1-ρ, 1+ρ]`, the holder's `isValid` window is
+  short enough to precede any `mayWrite` takeover. The abstraction itself is
+  still argued.
 - **Nonces.** The driver passes the model's next nonce, which is fresh and
   non-zero. In a deployment nonces are random and unique (A9), which maps
   injectively onto the model's counter.

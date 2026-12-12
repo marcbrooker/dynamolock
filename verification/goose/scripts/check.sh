@@ -26,8 +26,8 @@ import re, sys
 text = open(sys.argv[1]).read()
 ok = {"propext", "Classical.choice", "Quot.sound"}
 found = re.findall(r"'([^']+)' (depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text, re.S)
-if len(found) < 15:
-    sys.exit(f"axiom audit: expected 15 results, found {len(found)}")
+if len(found) < 21:
+    sys.exit(f"axiom audit: expected 21 results, found {len(found)}")
 bad = []
 for name, _, axioms in found:
     used = {a.strip() for a in axioms.replace("\n", " ").split(",") if a.strip()}

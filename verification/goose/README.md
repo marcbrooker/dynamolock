@@ -12,6 +12,7 @@ revision `lakefile.toml` pins).
 | `DynamoLock/Proof/Core.lean` | for each of the 41 Go functions, a Hoare triple: the call does not panic and returns its model (generated; `scripts/gen_specs.py`) |
 | `DynamoLock/Proof/Props.lean` | `HoldWindow` is exactly the largest window the spec's inequality allows (3.2), computed without wrapping; `HeartbeatFits` is exactly the rule of section 4; `ConditionHolds` is the store's condition (1.3) |
 | `DynamoLock/Proof/Step.lean` | one step's guarantees: every write names this client and carries the step's nonce; acquiring writes create fence = version = observed + 1; holder writes keep the fence and write the next version; an acquisition acts only by its deadline, with timers at most a poll away; a holder's lease start is unchanged or the send time of one of its own writes; `Acquired` reports the fence it holds |
+| `DynamoLock/Proof/Clocks.lean` | the real-time clock argument for P1 (spec 3.2), for the fork's `isValid`, `mayWrite` and the hold window `holdWindow` returns: clocks whose rate stays within `[1-ρ, 1+ρ]`, read in whole ms; a holder's valid action that takes effect within `δ` precedes any waiter's takeover; one ms past the bound fails. Port of lease-client's `LockCore/Clocks.lean` |
 | `DynamoLock/Audit/Axioms.lean` | prints each result's axioms |
 | `DynamoLock/Tactics.lean` | the proof automation for `Proof/Core.lean` |
 
@@ -21,7 +22,25 @@ value, under Goose's semantics of Go and the translation's `Assumptions`
 (each Go function's body is its translation). So the properties proved about
 the model hold of the Go code. The properties of the protocol across steps
 and clients (P1 to P5) are for the Veil model and the refinement
-(`verification/veil`, `verification/refinement`).
+(`verification/veil`, `verification/refinement`). `Proof/Clocks.lean` is the
+exception for P1's timing: it proves the inequality behind the Veil model's
+discrete clock, not that the discrete clock abstracts every real-time run.
+
+## The clock proof without Mathlib
+
+lease-client's `Clocks.lean` uses Mathlib's reals and `Int.floor`. This
+project depends on Perennial, whose lake manifest has Iris, Batteries and
+Qq but no Mathlib, and adding Mathlib would mean a large download and a
+second set of definitions linked to `Props.lean` by a text check. Instead
+`Proof/Clocks.lean` uses only core Lean: time is an `Int` count of ticks of
+`1/S` ms for any `S ≥ 1`, the rate bound is multiplied through by `10^6`
+(`(10^6 - ppm)(t₂ - t₁) ≤ 10^6 (c t₂ - c t₁) ≤ (10^6 + ppm)(t₂ - t₁)`), and
+the whole-millisecond reading is `c t / S`. It imports `Props.lean` and
+states its theorem with `HoldOk`, `holdWindow`, `isValid` and `mayWrite`
+themselves, so no copy of the inequality can drift from the one the Go code
+is proved to compute. The cost is the grid: the theorem holds for every
+resolution `S`, but not for a clock with readings off every finite grid.
+The proof uses `omega` and `grind`, no Mathlib tactics.
 
 ## Re-checking
 
