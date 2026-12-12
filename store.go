@@ -121,11 +121,14 @@ func (c *Client) decode(m map[string]types.AttributeValue) (item, error) {
 	if it.rec.Version, err = decodeNum(m, attrVersion, 1); err != nil {
 		return item{}, err
 	}
-	if it.rec.Fence > it.rec.Version {
-		return item{}, &DecodeError{attrFence, "exceeds version"}
-	}
 	if it.rec.Writer, err = decodeNum(m, attrWriter, 0); err != nil {
 		return item{}, err
+	}
+	// The checks the refinement relies on (version >= 1, fence <= version)
+	// are the proved core.RecordValid; the checks above only locate the
+	// attribute for the error message.
+	if !core.RecordValid(it.rec) {
+		return item{}, &DecodeError{attrFence, "exceeds version"}
 	}
 	if it.leaseMs, err = decodeNum(m, attrLeaseMs, 1); err != nil {
 		return item{}, err
@@ -198,6 +201,7 @@ func isFatal(err error) bool {
 // readResult is a read's outcome: the item (absent unless present), or a
 // failure, transient unless fatal.
 type readResult struct {
+	ev      core.Event // what the core is told (core.ReadEvent), unless err is set
 	present bool
 	it      item
 	err     error
@@ -216,26 +220,25 @@ func (c *Client) read(ctx context.Context, key string) readResult {
 		if !isFatal(err) {
 			c.budget.failed()
 		}
-		return readResult{err: err, fatal: isFatal(err)}
+		return readResult{ev: core.ReadEvent(core.ReadError, core.Record{}), err: err, fatal: isFatal(err)}
 	}
 	c.budget.answered()
 	if out.Item == nil {
-		return readResult{}
+		return readResult{ev: core.ReadEvent(core.ReadAbsent, core.Record{})}
 	}
 	it, err := c.decode(out.Item)
 	if err != nil {
 		return readResult{err: err, fatal: true}
 	}
-	return readResult{present: true, it: it}
+	return readResult{ev: core.ReadEvent(core.ReadFound, it.rec), present: true, it: it}
 }
 
 // casResult is a conditional write's outcome (spec 1.3).
 type casResult struct {
-	kind    uint64 // core.EvCasOk, core.EvCasConflict or core.EvCasUnknown
-	present bool   // for a conflict: whether the record was present
-	it      item   // for a conflict: the record as it was
-	err     error  // fatal error, or the cause of an Unknown
-	fatal   bool
+	ev    core.Event // what the core is told (core.CasEvent), unless fatal
+	it    item       // for a conflict with a record: the record as it was
+	err   error      // fatal error, or the cause of an Unknown
+	fatal bool
 }
 
 // cas writes it under key if the record's version is expect (absent unless
@@ -259,30 +262,24 @@ func (c *Client) cas(ctx context.Context, key string, hasExpect bool, expect uin
 	_, err := c.dynamoDB.PutItem(ctx, in)
 	if err == nil {
 		c.budget.answered()
-		return casResult{kind: core.EvCasOk}
+		return casResult{ev: core.CasEvent(core.PutApplied, hasExpect, expect, core.Record{})}
 	}
 	var ccf *types.ConditionalCheckFailedException
 	if errors.As(err, &ccf) {
 		c.budget.answered()
 		if ccf.Item == nil {
-			if !hasExpect {
-				// Absent satisfies "absent": the condition did not fail.
-				return casResult{kind: core.EvCasUnknown, err: err}
-			}
-			return casResult{kind: core.EvCasConflict}
+			ev := core.CasEvent(core.PutCheckFailedNoItem, hasExpect, expect, core.Record{})
+			return casResult{ev: ev, err: err}
 		}
 		cur, derr := c.decode(ccf.Item)
 		if derr != nil {
 			return casResult{err: derr, fatal: true}
 		}
-		if core.ConditionHolds(hasExpect, expect, true, cur.rec) {
-			return casResult{kind: core.EvCasUnknown, err: err}
-		}
-		return casResult{kind: core.EvCasConflict, present: true, it: cur}
+		return casResult{ev: core.CasEvent(core.PutCheckFailedItem, hasExpect, expect, cur.rec), it: cur, err: err}
 	}
 	if isFatal(err) {
 		return casResult{err: err, fatal: true}
 	}
 	c.budget.failed()
-	return casResult{kind: core.EvCasUnknown, err: err}
+	return casResult{ev: core.CasEvent(core.PutOtherError, hasExpect, expect, core.Record{}), err: err}
 }

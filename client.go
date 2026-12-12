@@ -461,7 +461,7 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 				if err := c.sleepUntil(ctx, c.retryAt(c.nowMs(), deadline, c.retryBackoff)); err != nil {
 					return nil, err
 				}
-				ev = core.Event{Kind: core.EvReadFailed}
+				ev = rr.ev
 			default:
 				if rr.present {
 					if rr.it.leaseMs > c.leaseMs {
@@ -470,7 +470,7 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 					it := rr.it
 					seen = &it
 				}
-				ev = core.Event{Kind: core.EvReadDone, Present: rr.present, Rec: rr.it.rec}
+				ev = rr.ev
 			}
 		case core.CmdCas:
 			if l.hasPending() {
@@ -486,11 +486,11 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 			if cr.fatal {
 				return nil, cr.err
 			}
-			if cr.kind == core.EvCasConflict && cr.present {
+			if cr.ev.Kind == core.EvCasConflict && cr.ev.Present {
 				it := cr.it
 				seen = &it
 			}
-			ev = core.Event{Kind: cr.kind, Present: cr.present, Rec: cr.it.rec}
+			ev = cr.ev
 		case core.CmdSleepUntil:
 			c.logger.Println(ctx, "Sleeping for a refresh period of ", time.Duration(cfg.Poll)*time.Millisecond)
 			if err := c.sleepUntil(ctx, cmd.Until); err != nil {

@@ -236,12 +236,12 @@ func (l *Lock) drive(ctx context.Context, cmd core.Command, data []byte, retryWa
 				l.end(err)
 				return false, err
 			}
-			if cr.kind == core.EvCasOk {
+			if cr.ev.Kind == core.EvCasOk {
 				l.mu.Lock()
 				l.data = data
 				l.mu.Unlock()
 			}
-			cmd = l.step(core.Event{Kind: cr.kind, Present: cr.present, Rec: cr.it.rec})
+			cmd = l.step(cr.ev)
 		case core.CmdRead:
 			rr := c.read(ctx, l.key)
 			if rr.fatal {
@@ -260,7 +260,7 @@ func (l *Lock) drive(ctx context.Context, cmd core.Command, data []byte, retryWa
 					base = retryWait
 				}
 				_ = c.sleepUntil(ctx, c.retryAt(c.nowMs(), end, base))
-				cmd = l.step(core.Event{Kind: core.EvReadFailed})
+				cmd = l.step(rr.ev)
 				continue
 			}
 			if rr.present && rr.it.rec.Owner == c.owner {
@@ -268,7 +268,7 @@ func (l *Lock) drive(ctx context.Context, cmd core.Command, data []byte, retryWa
 				l.data = rr.it.data
 				l.mu.Unlock()
 			}
-			cmd = l.step(core.Event{Kind: core.EvReadDone, Present: rr.present, Rec: rr.it.rec})
+			cmd = l.step(rr.ev)
 		case core.CmdLost:
 			err := &LockNotGrantedError{msg: "already acquired lock, stopping heartbeats"}
 			l.end(err)
