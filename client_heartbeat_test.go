@@ -689,13 +689,14 @@ func TestHeartbeatOwnerMatching(t *testing.T) {
 		t.Fatal("unexpected error missing on first heartbeat")
 	}
 
-	// ... prove the response is missed ...
+	// ... the lock recognizes its own record version number on the item,
+	// so a vanilla heartbeat still succeeds ...
 	err = c.SendHeartbeat(context.Background(), lock)
-	if err == nil {
-		t.Fatal("expeted error for vanilla retry missing")
+	if err != nil {
+		t.Fatal("unexpected error for vanilla heartbeat after lost answer:", err)
 	}
 
-	// ... prove the owner is the same.
+	// ... and the owner-only heartbeat still works.
 	err = c.SendHeartbeat(context.Background(), lock, dynamolock.UnsafeMatchOwnerOnly())
 	if err != nil {
 		t.Fatal("unexpected error:", err)

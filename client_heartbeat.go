@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 // SendHeartbeatOption allows to proceed with Lock content changes in the
@@ -38,6 +39,7 @@ type sendHeartbeatOptions struct {
 	retries        int
 	retriesWait    time.Duration
 	matchOwnerOnly bool
+	firstSentAt    time.Time
 }
 
 // DeleteData removes the Lock data on heartbeat.
@@ -99,6 +101,9 @@ func (c *Client) SendHeartbeat(ctx context.Context, lockItem *Lock, opts ...Send
 	if errors.Is(err, ctx.Err()) {
 		return ctx.Err()
 	} else if err != nil {
+		if sho.retries == 0 {
+			c.adoptLandedHeartbeat(ctx, sho, err, targetRVN)
+		}
 		err = c.retryHeartbeat(ctx, err, sho, currentRVN, targetRVN)
 		err = parseDynamoDBError(err, "already acquired lock, stopping heartbeats")
 		if errors.As(err, new(*LockNotGrantedError)) {
@@ -148,6 +153,7 @@ func (c *Client) sendHeartbeat(
 	}
 
 	lastUpdateOfLock := time.Now()
+	options.firstSentAt = lastUpdateOfLock
 
 	_, err := c.dynamoDB.UpdateItem(ctx, updateItemInput)
 	if err != nil {
@@ -156,6 +162,32 @@ func (c *Client) sendHeartbeat(
 
 	lockItem.updateRVN(targetRecordVersionNumber, lastUpdateOfLock, leaseDuration)
 	return nil
+}
+
+// adoptLandedHeartbeat handles a heartbeat that failed without a verdict from
+// DynamoDB (a reset, a lost answer): the update may have landed. If the item
+// holds the record version number this heartbeat wrote, the lock keeps it, so
+// that the next heartbeat's condition matches. The lease is dated from the
+// failed attempt's send time. The failed heartbeat still reports its error.
+//
+// shortcut: it does not apply to a canceled context, which cannot read the
+// item; the lock is then still reported lost on its next heartbeat.
+func (c *Client) adoptLandedHeartbeat(
+	ctx context.Context,
+	sho *sendHeartbeatOptions,
+	errHeartbeat error,
+	targetRecordVersionNumber string,
+) {
+	if sho.firstSentAt.IsZero() || errors.As(errHeartbeat, new(*LockNotGrantedError)) ||
+		errors.As(errHeartbeat, new(*types.ConditionalCheckFailedException)) {
+		return
+	}
+	lockItem := sho.lockItem
+	storedLock, err := c.getLockFromDynamoDB(ctx, getLockOptions{partitionKeyName: lockItem.uniqueIdentifier()})
+	if err != nil || storedLock == nil || storedLock.recordVersionNumber != targetRecordVersionNumber {
+		return
+	}
+	lockItem.updateRVN(targetRecordVersionNumber, sho.firstSentAt, c.leaseDuration)
 }
 
 func (c *Client) retryHeartbeat(
