@@ -497,6 +497,19 @@ does not.
   `*DecodeError` or a valid item (fields in range, fence <= version, no
   reserved attribute in `extra`), and `decode(encode(x)) == x`. A 120 s run
   (9.2 M executions) found nothing.
+- **P10 and P2, P3, P8 fuzzing through the driver**
+  (`FuzzDriverNetwork`, `FuzzDriverStore`, `driver_fuzz_test.go`): two real
+  clients, driven through the public API, against the simulated store with
+  the fuzz input choosing, per request, what the client sees (success,
+  throttling, 5xx, timeouts, fatal errors, writes applied late or twice or
+  with the answer lost, a ConditionalCheckFailed with the real item, an
+  older real item, or no item). `FuzzDriverStore` also returns malformed
+  items to reads and to ConditionalCheckFailed, and can start with a
+  malformed item in the table. Oracles: P1, P2, P3, P8, `IsExpired` after a
+  session ends, the retry budget, and P10 (a malformed item delivered to an
+  `AcquireLock` or `Get` makes it return a `*DecodeError`; nothing acquires
+  over a malformed item). 5 min each, 8 workers: 3.08 M and 3.22 M
+  executions, no finding (`docs/simulation.md`, "Fuzzing the driver").
 - The Veil model's runs 4, 7 and 9 are U1, U2 and U4 as protocol
   counterexamples (`docs/veil-model.md`).
 

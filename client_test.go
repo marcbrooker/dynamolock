@@ -40,8 +40,24 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
+// fuzzing reports whether this process is a fuzz coordinator or worker.
+func fuzzing() bool {
+	for _, name := range []string{"test.fuzz", "test.fuzzworker"} {
+		if f := flag.Lookup(name); f != nil && f.Value.String() != "" && f.Value.String() != "false" {
+			return true
+		}
+	}
+	return false
+}
+
 func TestMain(m *testing.M) {
 	flag.Parse()
+	if fuzzing() {
+		// The fuzz targets use the simulated store. A DynamoDB Local
+		// child would inherit the fuzz workers' stdout and keep the
+		// coordinator from shutting down.
+		os.Exit(m.Run())
+	}
 	javaPath, err := exec.LookPath("java")
 	if err != nil {
 		panic("cannot execute tests without Java")
