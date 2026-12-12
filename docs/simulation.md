@@ -145,6 +145,112 @@ What the first run found:
   and the store in Perennial's semantics, with clocks; that is not part of
   this fork.
 
+# Fuzzing the driver
+
+`FuzzDecode` fuzzes the item decoder alone. `driver_fuzz_test.go` fuzzes the
+driver's handling of store answers as a whole: native Go fuzz targets that
+run two `Client`s through the public API (`AcquireLock`, heartbeats,
+`ReleaseLock`, `Close`, `IsExpired`, `FencedWrite`, `Get`) under
+`testing/synctest`, against `internal/sim`'s store.
+
+```sh
+go test -run '^$' -fuzz=FuzzDriverNetwork -fuzztime=5m -parallel 8 .
+go test -run '^$' -fuzz=FuzzDriverStore   -fuzztime=5m -parallel 8 .
+```
+
+An input is two op scripts (one per client: acquire, sleep, act if not
+expired, heartbeat, release, fenced write, get, close; the high nibble is an
+argument such as a wait), two network scripts, and a configuration byte
+(one of four valid lease, heartbeat, pause and clock-error settings).
+`FuzzDriverStore` adds a byte string that puts an item in the table at the
+start. A network script gives each request of a client one byte, whose
+high nibble is the request's fate:
+
+| fate | what happens |
+|---|---|
+| pass, slow pass | applied; the answer is delayed up to 2.25 s |
+| late | the request reaches the store after up to 3 s; the client may have given up |
+| applied, error | applied; the client sees throttling, 5xx, a reset, or a cancelled transaction |
+| not applied, error | the client sees the same errors; nothing is applied |
+| fatal | AccessDenied, Validation, ResourceNotFound, UnrecognizedClient |
+| made-up answer | a ConditionalCheckFailed (or a GetItem answer) with the item the store holds, held a request ago, or none; in `FuzzDriverStore`, also malformed items (24 kinds: a missing, mistyped or out-of-range attribute, fence above version, huge or negative numbers, an empty item) |
+| twice | applied twice |
+| applied, hang | applied; no answer before the client's timeout |
+| hang | not applied; no answer |
+
+An exhausted script means every later request passes. The store stays a
+correct linearizable model: the fuzzer picks what the network lets the client
+see and whether the request reached the store. A made-up answer is either
+what the store held or malformed, never a well-formed lie (a well-formed item
+that says "released" while the store holds a live lease would make an
+exclusion failure the harness's own doing).
+
+## The oracles
+
+| | check |
+|---|---|
+| no panic | any panic fails the input, including the busy-loop watchdog of `sim_test.go` (10,000 core steps at one clock reading) |
+| P1 | as in the workload: no action taken because `IsExpired` was false lands after a later acquisition (`FuzzDriverNetwork` and `FuzzDriverStore` without a seeded malformed item) |
+| P2 | every fence `AcquireLock` reports is one the store applied for that client; the store's own checks (a fence never decreases, version steps by one) |
+| P3 | the store checks that applied fenced writes have non-decreasing fences |
+| P8 | `AcquireLock` returns within lease + wait + RPC timeout; `Get` and `FencedWrite` within an RPC timeout; `SendHeartbeat` and `ReleaseLock` within two leases and four RPC timeouts; `Close` the same per session |
+| `IsExpired` | true after `ReleaseLock` returns, after `Close`, after a fatal heartbeat or release error, and whenever the session has ended |
+| retries | requests sent by a client stay under `4 + 2*(10 + answered/10) + 4*ops + 4*(elapsed / half a poll)`: ten tokens to start, a tenth per answered request, one unpaced resolving read per paced retry, and a send per half poll |
+| P10 | a malformed item delivered to an `AcquireLock` (or `Get`) makes it return a `*DecodeError`, never a lock; with a malformed item in the table no acquisition is applied |
+
+The classification "malformed" uses the driver's own `decode`, so the P10
+oracle depends on `FuzzDecode`'s result for `decode` itself.
+
+## Can it fail?
+
+Three mutants of the driver, each caught by the first corpus pass or within
+40 s (they were reverted):
+
+- a read of a malformed item is treated as a transient error instead of a
+  fatal one (`store.go`): `FuzzDriverStore` fails on a seed (P10);
+- `Lock.IsExpired` ignores that the session ended (`lock.go`):
+  `FuzzDriverNetwork` fails on a seed (`IsExpired` after a fatal error,
+  release and close);
+- `retryBudget.delay` always returns zero, a retry storm (`retry.go`):
+  `FuzzDriverNetwork` fails within seconds (23 requests in 58 ms).
+
+## Results
+
+5 minutes each, `-parallel 8`, on a host shared with other jobs:
+
+| target | executions | new interesting inputs | findings |
+|---|---|---|---|
+| `FuzzDriverNetwork` | 3,080,909 | 80 | none |
+| `FuzzDriverStore` | 3,216,243 | 85 | none |
+
+About 10,000 to 17,000 executions per second across 8 workers. The seed
+corpus (`f.Add`, 8 inputs for the network target and 33 for the store target)
+covers each fate, each malformed-item kind (as a seeded item and as an
+answer), and a store that throttles every request.
+
+Earlier runs failed on the oracles themselves, not the driver, and were
+fixed: the retry limit counted the unpaced resolving read once (a 27-request
+loop of made-up "no item" answers was under the paced limit of 26 by one);
+and an action's fence was read from the lock after its check, when the
+session could already have ended (fence 0).
+
+## Limits
+
+- The fuzz targets run no DynamoDB Local, so `TestMain` skips starting it
+  under `-fuzz` (it would hold the fuzz workers' stdout open and hang the
+  coordinator at the end of the run).
+- Two clients and one key. A script is as long as the fuzzer makes it; once it
+  runs out, requests pass. Op sleeps total a few seconds of simulated time, so
+  long waits and many lease expiries are rare.
+- The clocks are exact (A1 holds with margin) and actions take at most the
+  pause bound, so P1 holding is the expected result, not a test of A1 or A3.
+- A well-formed answer that lies is not generated: it would break the
+  store's linearizability, which these properties assume (A5).
+- The bounds for `SendHeartbeat`, `ReleaseLock` and `Close` are generous
+  (two leases); P8's documented bound is for `AcquireLock`.
+- Goroutine scheduling under `synctest` is not deterministic, so a failing
+  input may need several replays.
+
 # Model monitor
 
 The workload checks properties of a run. The model monitor checks that the
