@@ -100,6 +100,10 @@ A run on 2026-12-10 (200 seeds per workload run; all nine caught):
 | `driver-retry-no-backoff`: failed requests are retried at once | `TestRetriesBoundedWhenReadsFail` | 63,490 reads in 60 s | 9 |
 
 The core mutants also break the Lean proofs; the script runs Go tests only.
+`scripts/proof_mutants.py` runs mutants against the proofs instead (18
+mutants of the core, the Lean model and the Veil model, each of which must
+fail inside a named theorem); see "Mutation check" in
+`verification/goose/README.md`.
 
 What the first run found:
 

@@ -115,6 +115,10 @@ One-line changes to the Go model's Lean copy make `step_sim` fail:
   goes through. This one breaks the proof script's structure as well as its
   argument, so it is weaker evidence than the first.
 
+`scripts/proof_mutants.py` runs these and other mutants automatically, in a
+separate worktree, and checks which theorem fails (results in
+`verification/goose/README.md`).
+
 ### Whole runs
 
 `DynamoLockRefinement/Runs.lean` lifts `step_sim` to runs. `Run th cfg me c`
