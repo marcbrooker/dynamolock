@@ -94,3 +94,47 @@ func TestIssue56(t *testing.T) {
 		t.Fatal("did not achieve expected count:", count)
 	}
 }
+
+// Releasing a stale Lock must not stop the heartbeats of the client's current
+// Lock for the same key.
+func TestReleaseStaleLockKeepsHeartbeatsOfCurrentLock(t *testing.T) {
+	t.Parallel()
+	svc := dynamodb.NewFromConfig(defaultConfig(t))
+	c, err := dynamolock.New(svc,
+		"locksStaleRelease",
+		dynamolock.WithLeaseDuration(3*time.Second),
+		dynamolock.WithHeartbeatPeriod(500*time.Millisecond),
+		dynamolock.WithOwnerName("TestReleaseStaleLock"),
+		dynamolock.WithPartitionKeyName("key"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close(context.Background()) }()
+	_, _ = c.CreateTable(context.Background(), "locksStaleRelease",
+		dynamolock.WithProvisionedThroughput(&types.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(5),
+			WriteCapacityUnits: aws.Int64(5),
+		}),
+		dynamolock.WithCustomPartitionKeyName("key"),
+	)
+
+	stale, err := c.AcquireLock(context.Background(), "stale-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReleaseLock(context.Background(), stale); err != nil {
+		t.Fatal(err)
+	}
+	current, err := c.AcquireLock(context.Background(), "stale-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Releasing it again is an error, and must be harmless.
+	_, _ = c.ReleaseLock(context.Background(), stale)
+
+	time.Sleep(5 * time.Second) // longer than the lease.
+	if current.IsExpired() {
+		t.Fatal("heartbeats of the current lock stopped after releasing a stale lock")
+	}
+}
