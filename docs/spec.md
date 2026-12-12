@@ -509,7 +509,11 @@ does not.
   session ends, the retry budget, and P10 (a malformed item delivered to an
   `AcquireLock` or `Get` makes it return a `*DecodeError`; nothing acquires
   over a malformed item). 5 min each, 8 workers: 3.08 M and 3.22 M
-  executions, no finding (`docs/simulation.md`, "Fuzzing the driver").
+  executions, no finding (`docs/simulation.md`, "Fuzzing the driver"). A
+  later rerun found one: at its deadline a waiter whose reads are answered
+  instantly re-read in a loop until the millisecond clock moved. The driver
+  now waits a millisecond before a wake that is already due; the seed is
+  kept.
 - The Veil model's runs 4, 7 and 9 are U1, U2 and U4 as protocol
   counterexamples (`docs/veil-model.md`).
 

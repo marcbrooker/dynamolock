@@ -92,7 +92,7 @@ A run on 2026-12-10 (200 seeds per workload run; all nine caught):
 | `core-renew-at-answer`: a renewed lease dates from the answer, not the send time | `TestSelfCheckingWorkload` | P1 | 9 |
 | `core-observe-keeps-timer`: `observe` keeps the old wait timer when the version changed | `TestSelfCheckingWorkload` | P1 | 9 |
 | `core-resolve-from-read`: a resolved heartbeat dates the lease from the resolving read | `TestSelfCheckingWorkload` | P1 | 8 |
-| `core-decide-no-deadline`: `decide` ignores the deadline | `TestSelfCheckingWorkload` | P8 busy loop (below) | 16 |
+| `core-decide-no-deadline`: `decide` ignores the deadline | `TestSelfCheckingWorkload` | P8 busy loop (below; since the driver's one-millisecond wait, P8's `AcquireLock` bound, 7 s) | 16 |
 | `core-fence-not-bumped`: an acquiring write's fence is the observed version | `TestSelfCheckingWorkload` | P2 | 9 |
 | `driver-hold-equals-lease`: hold window equals the lease | `TestSelfCheckingWorkload` | P1 | 10 |
 | `driver-cas-unknown-as-ok`: a write with no answer is reported as applied | `TestSelfCheckingWorkload` | P1 | 12 |
@@ -226,6 +226,24 @@ Three mutants of the driver, each caught by the first corpus pass or within
 |---|---|---|---|
 | `FuzzDriverNetwork` | 3,080,909 | 80 | none |
 | `FuzzDriverStore` | 3,216,243 | 85 | none |
+
+**One finding, on a rerun after the merge.** A 60 s rerun of
+`FuzzDriverNetwork` on 2026-12-12 failed the retry bound: 129 requests in
+5.8 s, every one answered. The input
+(`testdata/fuzz/FuzzDriverNetwork/5de69f67a82f97df`, kept as a seed) has a
+waiter whose reads are answered at once, with no network delay. At its
+deadline the core's wake time is the deadline itself (`wakeAt` caps it
+there), so after each read the core asks to sleep until now, and the driver
+read again at once. It re-read for as long as the millisecond clock stood
+still: about 120 reads at time 5801 ms, until the clock reached 5802 and the
+core gave up. With real network latency this is at most a read or two, but
+it is a spin. The fix is in the driver (`client.go`, `CmdSleepUntil`): a wake
+that is already due waits for the next millisecond, after which the core,
+past its deadline, gives up. The core and its proofs are unchanged. The
+seed now passes, and both targets then ran 3 minutes each with no failure.
+This changed one simulation mutant's symptom: `core-decide-no-deadline` now
+fails P8 (`AcquireLock` overruns its bound) instead of tripping the
+busy-loop watchdog.
 
 About 10,000 to 17,000 executions per second across 8 workers. The seed
 corpus (`f.Add`, 8 inputs for the network target and 33 for the store target)

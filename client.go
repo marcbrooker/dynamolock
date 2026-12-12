@@ -493,7 +493,17 @@ func (c *Client) AcquireLock(ctx context.Context, key string, opts ...AcquireLoc
 			ev = cr.ev
 		case core.CmdSleepUntil:
 			c.logger.Println(ctx, "Sleeping for a refresh period of ", time.Duration(cfg.Poll)*time.Millisecond)
-			if err := c.sleepUntil(ctx, cmd.Until); err != nil {
+			// A wake that is already due comes only at the deadline (the
+			// core caps the wake there, and writes instead once the lease
+			// has run out). Re-reading at once would spin, one read per
+			// answer, until the millisecond clock moves on, so wait for
+			// the next millisecond; then the core gives up. Found by
+			// FuzzDriverNetwork (testdata/fuzz/FuzzDriverNetwork).
+			until := cmd.Until
+			if now := c.nowMs(); until <= now {
+				until = now + 1
+			}
+			if err := c.sleepUntil(ctx, until); err != nil {
 				return nil, err
 			}
 			ev = core.Event{Kind: core.EvWake}

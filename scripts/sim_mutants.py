@@ -92,10 +92,12 @@ MUTANTS = [
 	}
 	if mayWrite(cfg, obs, now) {""",
         """	if mayWrite(cfg, obs, now) {""",
-        # Past the deadline the waiter's wake-up is already due, so it spins
-        # without letting simulated time advance. The workload's busy-loop
-        # watchdog stops it (sim_test.go, busyLoopWatchdog).
-        WORKLOAD, "P8: busy loop", timeout=120,
+        # Past the deadline the waiter's wake-up is already due. The driver
+        # waits a millisecond before such a wake (client.go), so the waiter
+        # keeps polling past its deadline and AcquireLock overruns its
+        # bound (P8). Before that pause it spun, and the workload's
+        # busy-loop watchdog stopped it (sim_test.go, busyLoopWatchdog).
+        WORKLOAD, "P8: AcquireLock took", timeout=120,
     ),
     Mutant(
         "core-fence-not-bumped",
@@ -118,10 +120,10 @@ MUTANTS = [
         "a conditional write that got no answer is reported as applied",
         "store.go",
         """	c.budget.failed()
-	return casResult{kind: core.EvCasUnknown, err: err}
+	return casResult{ev: core.CasEvent(core.PutOtherError, hasExpect, expect, core.Record{}), err: err}
 }""",
         """	c.budget.failed()
-	return casResult{kind: core.EvCasOk}
+	return casResult{ev: core.CasEvent(core.PutApplied, hasExpect, expect, core.Record{})}
 }""",
         WORKLOAD, "",
     ),
