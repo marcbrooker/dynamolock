@@ -665,6 +665,79 @@ func ConditionHolds(hasExpect bool, expect uint64, present bool, current Record)
 	return present && current.Version == expect
 }
 
+// The store adapter (store.go) reports each request's outcome as one of these
+// codes plus, where the store sent a record, that record already decoded.
+// ReadEvent and CasEvent turn an outcome into the event the core receives.
+// They are fork-only (not in lease-client's core): they carry the obligation
+// that the event says what the store said (docs/refinement.md).
+const (
+	// ReadAbsent: the consistent read found no item.
+	ReadAbsent uint64 = 0
+	// ReadFound: the consistent read returned an item, decoded into rec.
+	ReadFound uint64 = 1
+	// ReadError: the read failed or timed out.
+	ReadError uint64 = 2
+
+	// PutApplied: PutItem returned success.
+	PutApplied uint64 = 0
+	// PutCheckFailedNoItem: ConditionalCheckFailed without an ALL_OLD item.
+	PutCheckFailedNoItem uint64 = 1
+	// PutCheckFailedItem: ConditionalCheckFailed with an ALL_OLD item,
+	// decoded into rec.
+	PutCheckFailedItem uint64 = 2
+	// PutOtherError: any other error; the write may have been applied.
+	PutOtherError uint64 = 3
+)
+
+// maxWord bounds every numeric attribute of a lock item (2^63-1, so that
+// DynamoDB numbers and Go words agree).
+const maxWord uint64 = 9223372036854775807
+
+// RecordValid reports whether a decoded record is one the protocol could have
+// written: owner, fence and version at least 1, fence at most version, and
+// every number at most 2^63-1 (spec P10).
+func RecordValid(r Record) bool {
+	return r.Owner >= 1 && r.Fence >= 1 && r.Version >= 1 && r.Fence <= r.Version &&
+		r.Owner <= maxWord && r.Fence <= maxWord && r.Version <= maxWord && r.Writer <= maxWord
+}
+
+// ReadEvent is the event for a consistent read's outcome. rec is the decoded
+// item, and meaningful only for ReadFound.
+func ReadEvent(outcome uint64, rec Record) Event {
+	if outcome == ReadAbsent {
+		return Event{Kind: EvReadDone}
+	}
+	if outcome == ReadFound {
+		return Event{Kind: EvReadDone, Present: true, Rec: rec}
+	}
+	return Event{Kind: EvReadFailed}
+}
+
+// CasEvent is the event for a conditional write's outcome. hasExpect and
+// expect are the write's condition; rec is the decoded ALL_OLD item, and
+// meaningful only for PutCheckFailedItem. A conflict is reported only when
+// the condition fails on the record the store returned; a failure whose
+// record satisfies the condition is Unknown, not a conflict.
+func CasEvent(outcome uint64, hasExpect bool, expect uint64, rec Record) Event {
+	if outcome == PutApplied {
+		return Event{Kind: EvCasOk}
+	}
+	if outcome == PutCheckFailedNoItem {
+		if !hasExpect {
+			// Absent satisfies "absent": the condition did not fail.
+			return Event{Kind: EvCasUnknown}
+		}
+		return Event{Kind: EvCasConflict}
+	}
+	if outcome == PutCheckFailedItem {
+		if ConditionHolds(hasExpect, expect, true, rec) {
+			return Event{Kind: EvCasUnknown}
+		}
+		return Event{Kind: EvCasConflict, Present: true, Rec: rec}
+	}
+	return Event{Kind: EvCasUnknown}
+}
+
 // Fence is the fencing token of the session this client holds, if any.
 func Fence(s State) (uint64, bool) {
 	if IsHolder(s) {

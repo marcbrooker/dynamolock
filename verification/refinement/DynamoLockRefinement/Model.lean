@@ -66,6 +66,15 @@ abbrev cReleased : w64 := 7
 abbrev cNotReleased : w64 := 8
 abbrev cExpired : w64 := 9
 
+abbrev readAbsent : w64 := 0
+abbrev readFound : w64 := 1
+abbrev readError : w64 := 2
+abbrev putApplied : w64 := 0
+abbrev putCheckFailedNoItem : w64 := 1
+abbrev putCheckFailedItem : w64 := 2
+abbrev putOtherError : w64 := 3
+abbrev maxWordV : w64 := 9223372036854775807
+
 abbrev maxLeaseMs : w64 := 3600000
 abbrev million : w64 := 1000000
 
@@ -330,6 +339,27 @@ def heartbeatFits (heartbeat rpc ppm hold : w64) : Bool :=
 
 def conditionHolds (hasExpect : Bool) (expect : w64) (present : Bool) (current : Rec) : Bool :=
   if !hasExpect then !present else present && Decidable.decide (current.Version' = expect)
+
+def recordValid (r : Rec) : Bool :=
+  Decidable.decide (1 ≤ uint.Z r.Owner') && Decidable.decide (1 ≤ uint.Z r.Fence') &&
+    Decidable.decide (1 ≤ uint.Z r.Version') && Decidable.decide (uint.Z r.Fence' ≤ uint.Z r.Version') &&
+    Decidable.decide (uint.Z r.Owner' ≤ uint.Z maxWordV) && Decidable.decide (uint.Z r.Fence' ≤ uint.Z maxWordV) &&
+    Decidable.decide (uint.Z r.Version' ≤ uint.Z maxWordV) && Decidable.decide (uint.Z r.Writer' ≤ uint.Z maxWordV)
+
+def readEvent (outcome : w64) (rc : Rec) : Ev :=
+  if outcome = readAbsent then Ev.mk_ evReadDone 0 false false zRecord
+  else if outcome = readFound then Ev.mk_ evReadDone 0 false true rc
+  else Ev.mk_ evReadFailed 0 false false zRecord
+
+def casEvent (outcome : w64) (hasExpect : Bool) (expect : w64) (rc : Rec) : Ev :=
+  if outcome = putApplied then Ev.mk_ evCasOk 0 false false zRecord
+  else if outcome = putCheckFailedNoItem then
+    if !hasExpect then Ev.mk_ evCasUnknown 0 false false zRecord
+    else Ev.mk_ evCasConflict 0 false false zRecord
+  else if outcome = putCheckFailedItem then
+    if conditionHolds hasExpect expect true rc then Ev.mk_ evCasUnknown 0 false false zRecord
+    else Ev.mk_ evCasConflict 0 false true rc
+  else Ev.mk_ evCasUnknown 0 false false zRecord
 
 def fence (s : St) : w64 × Bool := if isHolder s then (s.Fence', true) else (0, false)
 

@@ -14,9 +14,13 @@ open cirello_io.dynamolock.v5.internal.core
 #print axioms ConditionHolds.wp_proof
 #print axioms IsValid.wp_proof
 #print axioms Fence.wp_proof
+#print axioms RecordValid.wp_proof
+#print axioms ReadEvent.wp_proof
+#print axioms CasEvent.wp_proof
 #print axioms DynamoLock.M.holdWindow_spec
 #print axioms DynamoLock.M.heartbeatFits_spec
 #print axioms DynamoLock.M.conditionHolds_spec
+#print axioms DynamoLock.M.recordValid_spec
 #print axioms DynamoLock.M.step_cas_fresh
 #print axioms DynamoLock.M.step_acquire_cas
 #print axioms DynamoLock.M.step_holder_cas

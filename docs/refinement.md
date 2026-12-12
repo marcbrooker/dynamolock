@@ -208,11 +208,43 @@ before building.
 These are the hypotheses of `step_sim`. Each is an obligation on something
 outside the core.
 
-- **`E`: the event is what the store returned.** For a read or a conflict,
-  the model's response slot holds the record the core receives, absent
-  records as version 0 and released. Records the protocol writes have
-  version at least 1. This is the driver's obligation (`store.go`), tested
-  by the simulation, not proved.
+- **`E`: the event is what the store returned.** Proved from a model of
+  the store, except for the parts listed here. The driver builds each event
+  with two pure functions of `internal/core`, `ReadEvent` and `CasEvent`,
+  from the outcome of the request (found, absent, failed; applied, condition
+  failed with or without an `ALL_OLD` item, other error) and the decoded
+  record. The Goose proofs say the Go functions return their models
+  (`ReadEvent.wp_proof`, `CasEvent.wp_proof`, `RecordValid.wp_proof`).
+  `Driver.lean` then proves `E_readEvent` and `E_casEvent`: given that the
+  outcome code is faithful to the store's record (`ReadFaithful`,
+  `CasFaithful`) and the model's response slots hold that record
+  (`SlotsOf`) and say whether the condition held (`rsOk`), the event
+  satisfies `E`. So a read event carries the store's record, absent as
+  version 0 and released; `CasOk` only when the condition held;
+  `CasConflict` only when it failed, with the record the store holds; and a
+  present record has version at least 1, from `RecordValid` which `decode`
+  runs on every item (`recordValid_version`, `recordValid_spec`). A failure
+  whose `ALL_OLD` record satisfies the condition, or a missing record for an
+  "absent" condition, becomes `CasUnknown`, never a conflict.
+
+  What stays trusted, as the hypotheses of those theorems:
+  - DynamoDB's documented behaviour: a conditional `PutItem` is atomic and
+    applies exactly when its condition holds on the current record;
+    `ALL_OLD` is that record; a `ConsistentRead` `GetItem` returns the
+    current record. The theorems take these as `ReadFaithful`,
+    `CasFaithful` and the `rsOk` hypothesis.
+  - The AWS SDK: that a nil `Item`, a `ConditionalCheckFailedException` and
+    a nil error mean what `store.go` takes them to mean.
+  - `store.go` itself: that `read` and `cas` pass `ReadEvent` and
+    `CasEvent` the right outcome code and the record `decode` returned,
+    and that `lock.go` and `client.go` hand the core the event unchanged.
+    This is code review plus the simulation, not a proof.
+  - Number parsing (`strconv.ParseUint`) and the DynamoDB number format; the
+    encode/decode round trip (the record the store holds is the record
+    `encode` was given), which `FuzzDecode` and the simulation test.
+  - That the model's response slots hold the store's record at the point the
+    request took effect (the Veil model's definition of a response).
+
 - **Clock.** The core's `now` equals the model's real time. That the
   model's single discrete clock is a sound abstraction of drifting clocks
   read in milliseconds is not proved here. What is proved, in
@@ -264,6 +296,9 @@ and its imports.
 - `DynamoLockRefinement/Goose.lean`, `Model.lean`: the mirrored structures and the
   copy of the Go core's model.
 - `DynamoLockRefinement/Relation.lean`: `R`, `E`, `CmdR`, `Good`, `Sim`.
+- `DynamoLockRefinement/Driver.lean`: `E_readEvent`, `E_casEvent`,
+  `RecR_of_slots`, `recordValid_version`: the event the driver builds from
+  the store's reply satisfies `E`.
 - `DynamoLockRefinement/Simulation.lean`: `decide_sim`, the own-write lemmas,
   one lemma per core state, `step_sim` and `is_valid_sim`.
 - `DynamoLockRefinement/Runs.lean`: the joint system `Run`, the frame lemma

@@ -7,6 +7,7 @@ import DynamoLockRefinement.Invariants
 import DynamoLockRefinement.Simulation
 import DynamoLockRefinement.Runs
 import DynamoLockRefinement.MultiRuns
+import DynamoLockRefinement.Driver
 
 #print axioms DynamoLockRefinement.step_sim
 #print axioms DynamoLockRefinement.decide_sim
@@ -32,3 +33,7 @@ import DynamoLockRefinement.MultiRuns
 #print axioms DynamoLockRefinement.sys_assumptions_iff
 #print axioms DynamoLockRefinement.reachable_fencing
 #print axioms DynamoLockRefinement.reachable_owner_only
+#print axioms DynamoLockRefinement.recordValid_version
+#print axioms DynamoLockRefinement.RecR_of_slots
+#print axioms DynamoLockRefinement.E_readEvent
+#print axioms DynamoLockRefinement.E_casEvent

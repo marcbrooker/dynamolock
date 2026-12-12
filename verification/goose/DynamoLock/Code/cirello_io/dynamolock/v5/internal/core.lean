@@ -153,6 +153,30 @@ attribute [irreducible] Result.ty
 @[reducible] noncomputable def million [GooseExts] [GoGlobalContext] : val :=
   #(W64 1000000)
 
+@[reducible] noncomputable def ReadAbsent [GooseExts] [GoGlobalContext] : val :=
+  #(W64 0)
+
+@[reducible] noncomputable def ReadFound [GooseExts] [GoGlobalContext] : val :=
+  #(W64 1)
+
+@[reducible] noncomputable def ReadError [GooseExts] [GoGlobalContext] : val :=
+  #(W64 2)
+
+@[reducible] noncomputable def PutApplied [GooseExts] [GoGlobalContext] : val :=
+  #(W64 0)
+
+@[reducible] noncomputable def PutCheckFailedNoItem [GooseExts] [GoGlobalContext] : val :=
+  #(W64 1)
+
+@[reducible] noncomputable def PutCheckFailedItem [GooseExts] [GoGlobalContext] : val :=
+  #(W64 2)
+
+@[reducible] noncomputable def PutOtherError [GooseExts] [GoGlobalContext] : val :=
+  #(W64 3)
+
+@[reducible] noncomputable def maxWord [GooseExts] [GoGlobalContext] : val :=
+  #(W64 9223372036854775807)
+
 noncomputable def hasNext [GooseExts] [GoGlobalContext] : GoString :=
   go!"cirello.io/dynamolock/v5/internal/core.hasNext"
 
@@ -272,6 +296,15 @@ noncomputable def HeartbeatFits [GooseExts] [GoGlobalContext] : GoString :=
 
 noncomputable def ConditionHolds [GooseExts] [GoGlobalContext] : GoString :=
   go!"cirello.io/dynamolock/v5/internal/core.ConditionHolds"
+
+noncomputable def RecordValid [GooseExts] [GoGlobalContext] : GoString :=
+  go!"cirello.io/dynamolock/v5/internal/core.RecordValid"
+
+noncomputable def ReadEvent [GooseExts] [GoGlobalContext] : GoString :=
+  go!"cirello.io/dynamolock/v5/internal/core.ReadEvent"
+
+noncomputable def CasEvent [GooseExts] [GoGlobalContext] : GoString :=
+  go!"cirello.io/dynamolock/v5/internal/core.CasEvent"
 
 noncomputable def Fence [GooseExts] [GoGlobalContext] : GoString :=
   go!"cirello.io/dynamolock/v5/internal/core.Fence"
@@ -2504,9 +2537,159 @@ noncomputable def ConditionHolds.impl [GooseExts] [GoGlobalContext] : val :=
   (Val #())))))))))
   (App (Val (GoInstruction (GoLoad go.bool))) (Var "$res0"))))))))
 
+/-- RecordValid reports whether a decoded record is one the protocol could have
+    written: owner, fence and version at least 1, fence at most version, and
+    every number at most 2^63-1 (spec P10).
+
+    go: core.go:699:6 -/
+noncomputable def RecordValid.impl [GooseExts] [GoGlobalContext] : val :=
+  (LamV "r"
+  (Let "$res0" (App (Val (GoInstruction (GoAlloc go.bool))) (App (Val (GoInstruction (GoZeroVal go.bool))) (Val #())))
+  (Seq (App (Val exceptionDo)
+  (Let "r" (App (Val (GoInstruction (GoAlloc Record.ty))) (Var "r"))
+  (Let "$r0" (If (If (If (If (If (If (If (App (Val (GoInstruction (GoOp GoGe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Owner"))) (Var "r"))) (Val #(W64 1)))) (App (Val (GoInstruction (GoOp GoGe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Fence"))) (Var "r"))) (Val #(W64 1)))) (Val #false)) (App (Val (GoInstruction (GoOp GoGe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Version"))) (Var "r"))) (Val #(W64 1)))) (Val #false)) (App (Val (GoInstruction (GoOp GoLe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Fence"))) (Var "r"))) (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Version"))) (Var "r"))))) (Val #false)) (App (Val (GoInstruction (GoOp GoLe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Owner"))) (Var "r"))) (Val maxWord))) (Val #false)) (App (Val (GoInstruction (GoOp GoLe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Fence"))) (Var "r"))) (Val maxWord))) (Val #false)) (App (Val (GoInstruction (GoOp GoLe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Version"))) (Var "r"))) (Val maxWord))) (Val #false)) (App (Val (GoInstruction (GoOp GoLe go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (App (Val (GoInstruction (StructFieldRef Record.ty go!"Writer"))) (Var "r"))) (Val maxWord))) (Val #false))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore go.bool))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (App (Val (GoInstruction (GoLoad go.bool))) (Var "$res0")))))
+
+/-- ReadEvent is the event for a consistent read's outcome. rec is the decoded
+    item, and meaningful only for ReadFound.
+
+    go: core.go:706:6 -/
+noncomputable def ReadEvent.impl [GooseExts] [GoGlobalContext] : val :=
+  (LamV "outcome"
+  (Lam "rec"
+  (Let "$res0" (App (Val (GoInstruction (GoAlloc Event.ty))) (App (Val (GoInstruction (GoZeroVal Event.ty))) (Val #())))
+  (Seq (App (Val exceptionDo)
+  (Let "rec" (App (Val (GoInstruction (GoAlloc Record.ty))) (Var "rec"))
+  (Let "outcome" (App (Val (GoInstruction (GoAlloc go.uint64))) (Var "outcome"))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (Let "$r0" (Let "$v0" (Val EvReadFailed)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (Var "outcome")) (Val ReadFound))))
+  (Let "$r0" (Let "$v0" (Val EvReadDone)
+  (Let "$v1" (Val #true)
+  (Let "$v2" (App (Val (GoInstruction (GoLoad Record.ty))) (Var "rec"))
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0"))), (KeyedElement (some (KeyField go!"Present")) (ElementExpression go.bool (Var "$v1"))), (KeyedElement (some (KeyField go!"Rec")) (ElementExpression Record.ty (Var "$v2")))])))))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))
+  (App (Val doExecute)
+  (Val #()))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (Var "outcome")) (Val ReadAbsent))))
+  (Let "$r0" (Let "$v0" (Val EvReadDone)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))
+  (App (Val doExecute)
+  (Val #())))))))
+  (App (Val (GoInstruction (GoLoad Event.ty))) (Var "$res0"))))))
+
+/-- CasEvent is the event for a conditional write's outcome. hasExpect and
+    expect are the write's condition; rec is the decoded ALL_OLD item, and
+    meaningful only for PutCheckFailedItem. A conflict is reported only when
+    the condition fails on the record the store returned; a failure whose
+    record satisfies the condition is Unknown, not a conflict.
+
+    go: core.go:721:6 -/
+noncomputable def CasEvent.impl [GooseExts] [GoGlobalContext] : val :=
+  (LamV "outcome"
+  (Lam "hasExpect"
+  (Lam "expect"
+  (Lam "rec"
+  (Let "$res0" (App (Val (GoInstruction (GoAlloc Event.ty))) (App (Val (GoInstruction (GoZeroVal Event.ty))) (Val #())))
+  (Seq (App (Val exceptionDo)
+  (Let "rec" (App (Val (GoInstruction (GoAlloc Record.ty))) (Var "rec"))
+  (Let "expect" (App (Val (GoInstruction (GoAlloc go.uint64))) (Var "expect"))
+  (Let "hasExpect" (App (Val (GoInstruction (GoAlloc go.bool))) (Var "hasExpect"))
+  (Let "outcome" (App (Val (GoInstruction (GoAlloc go.uint64))) (Var "outcome"))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (Let "$r0" (Let "$v0" (Val EvCasUnknown)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (Var "outcome")) (Val PutCheckFailedItem))))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (Let "$r0" (Let "$v0" (Val EvCasConflict)
+  (Let "$v1" (Val #true)
+  (Let "$v2" (App (Val (GoInstruction (GoLoad Record.ty))) (Var "rec"))
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0"))), (KeyedElement (some (KeyField go!"Present")) (ElementExpression go.bool (Var "$v1"))), (KeyedElement (some (KeyField go!"Rec")) (ElementExpression Record.ty (Var "$v2")))])))))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (If (Let "$a0" (App (Val (GoInstruction (GoLoad go.bool))) (Var "hasExpect"))
+  (Let "$a1" (App (Val (GoInstruction (GoLoad go.uint64))) (Var "expect"))
+  (Let "$a2" (Val #true)
+  (Let "$a3" (App (Val (GoInstruction (GoLoad Record.ty))) (Var "rec"))
+  (App (App (App (App (App (Val (GoInstruction (FuncResolve ConditionHolds []))) (Val #())) (Var "$a0")) (Var "$a1")) (Var "$a2")) (Var "$a3"))))))
+  (Let "$r0" (Let "$v0" (Val EvCasUnknown)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))
+  (App (Val doExecute)
+  (Val #()))))
+  (App (Val doExecute)
+  (Val #()))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (Var "outcome")) (Val PutCheckFailedNoItem))))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (Let "$r0" (Let "$v0" (Val EvCasConflict)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))))
+  (If (App (Val (GoInstruction (GoUnOp GoNot go.bool))) (App (Val (GoInstruction (GoLoad go.bool))) (Var "hasExpect")))
+  (Let "$r0" (Let "$v0" (Val EvCasUnknown)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))
+  (App (Val doExecute)
+  (Val #()))))
+  (App (Val doExecute)
+  (Val #()))))))
+  (If (App (Val (GoInstruction (Convert go.untypedBool go.bool))) (App (Val (GoInstruction (GoOp GoEquals go.uint64))) (Pair (App (Val (GoInstruction (GoLoad go.uint64))) (Var "outcome")) (Val PutApplied))))
+  (Let "$r0" (Let "$v0" (Val EvCasOk)
+  (App (Val (GoInstruction (CompositeLiteral Event.ty))) (LiteralValue [(KeyedElement (some (KeyField go!"Kind")) (ElementExpression go.uint64 (Var "$v0")))])))
+  (App (App (Val exceptionSeq) (Lam BAnon
+  (App (Val doReturn)
+  (Val #()))))
+  (App (Val doExecute)
+  (App (Val (GoInstruction (GoStore Event.ty))) (Pair (Var "$res0") (Var "$r0"))))))
+  (App (Val doExecute)
+  (Val #())))))))))
+  (App (Val (GoInstruction (GoLoad Event.ty))) (Var "$res0"))))))))
+
 /-- Fence is the fencing token of the session this client holds, if any.
 
-    go: core.go:669:6 -/
+    go: core.go:742:6 -/
 noncomputable def Fence.impl [GooseExts] [GoGlobalContext] : val :=
   (LamV "s"
   (Let "$res0" (App (Val (GoInstruction (GoAlloc go.uint64))) (App (Val (GoInstruction (GoZeroVal go.uint64))) (Val #())))
@@ -3071,6 +3254,9 @@ class Assumptions [GooseExts] [GoGlobalContext] [GoLocalContext] [GoSemanticsFun
   HoldWindow_unfold : FuncUnfold HoldWindow [] HoldWindow.impl
   HeartbeatFits_unfold : FuncUnfold HeartbeatFits [] HeartbeatFits.impl
   ConditionHolds_unfold : FuncUnfold ConditionHolds [] ConditionHolds.impl
+  RecordValid_unfold : FuncUnfold RecordValid [] RecordValid.impl
+  ReadEvent_unfold : FuncUnfold ReadEvent [] ReadEvent.impl
+  CasEvent_unfold : FuncUnfold CasEvent [] CasEvent.impl
   Fence_unfold : FuncUnfold Fence [] Fence.impl
 
 attribute [instance] Assumptions.Config_instance
@@ -3121,6 +3307,9 @@ attribute [instance] Assumptions.Config_instance
   Assumptions.HoldWindow_unfold
   Assumptions.HeartbeatFits_unfold
   Assumptions.ConditionHolds_unfold
+  Assumptions.RecordValid_unfold
+  Assumptions.ReadEvent_unfold
+  Assumptions.CasEvent_unfold
   Assumptions.Fence_unfold
 
 end cirello_io.dynamolock.v5.internal.core
