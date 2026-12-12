@@ -40,9 +40,10 @@ package dynamolock
 //     store's before and after;
 //   - a killed client is the model's crash; simulated time is its tick.
 //
-// rCheck, eCheck and cmdCheck here are written for this monitor from the
-// correspondence in docs/spec.md; they are not the Lean definitions of a
-// refinement proof.
+// rCheck, eCheck and cmdCheck here are a hand transcription of R, E and CmdR
+// in verification/refinement/DynamoLockRefinement/Relation.lean.
+// scripts/check-monitor-relation.sh checks them against the Lean
+// definitions on samples (monitor_relation_test.go).
 //
 // A replay stops at the first event it cannot match. A divergence is a step
 // the model does not allow under the hypotheses: a bug in the core, the
@@ -521,6 +522,7 @@ type monReport struct {
 	// own predicate, and the model's other ghost flags (by property name).
 	mutexViolations int
 	flags           []string
+	samples         []string // relation samples (monitor_relation_test.go)
 
 	stop     monStop
 	stopIdx  int
@@ -542,6 +544,7 @@ type monReplay struct {
 	deliver map[[2]uint64]bool
 	idx     int
 	r       *monReport
+	smp     *monSamples // nil unless DYNAMOLOCK_RELATION_SAMPLES is set
 }
 
 type monOutcome struct {
@@ -635,6 +638,8 @@ func (p *monReplay) step(e *monEvent) *monOutcome {
 		}
 	}
 	v := &p.m.clients[c]
+	p.smp.r(e.s, v, off, &p.tx)
+	p.smp.e(owner, e.ev, v, &p.tx)
 	if err := rCheck(e.s, v, off, &p.tx); err != nil {
 		return div("before the step, R: %v", err)
 	}
@@ -669,6 +674,8 @@ func (p *monReplay) step(e *monEvent) *monOutcome {
 			m2 = rep.m
 		}
 		v2 := &m2.clients[c]
+		p.smp.r(e.s2, v2, off, &p.tx)
+		p.smp.c(t, e.cmd, v2, &p.tx)
 		err := rCheck(e.s2, v2, off, &p.tx)
 		if err != nil {
 			err = fmt.Errorf("R after: %w", err)
@@ -867,6 +874,10 @@ func monitorRun(path string, events []monEvent, hold, lease uint64) (*monReport,
 	rep := &monReport{events: len(events), actions: map[string]int{}}
 	p := &monReplay{o: o, m: m, tx: monTx{nonces: map[uint64]uint64{}}, hold: hold,
 		offsets: map[[2]int]uint64{}, deliver: delivered, r: rep}
+	if os.Getenv("DYNAMOLOCK_RELATION_SAMPLES") != "" {
+		p.smp = newMonSamples(2)
+		defer func() { rep.samples = p.smp.lines }()
+	}
 	for i := range events {
 		e := &events[i]
 		p.idx = i
@@ -921,6 +932,7 @@ type monitorTotals struct {
 	actions                                 map[string]int
 	outsideWhy                              map[string]int
 	flags                                   []string
+	samples                                 map[uint64][]string
 }
 
 func (t *monitorTotals) add(seed uint64, r *monReport) {
@@ -945,6 +957,12 @@ func (t *monitorTotals) add(seed uint64, r *monReport) {
 	}
 	for k, v := range r.actions {
 		t.actions[k] += v
+	}
+	if len(r.samples) > 0 {
+		if t.samples == nil {
+			t.samples = map[uint64][]string{}
+		}
+		t.samples[seed] = r.samples
 	}
 	for _, f := range r.flags {
 		t.flags = append(t.flags, fmt.Sprintf("seed %d: %s", seed, f))
@@ -1027,6 +1045,22 @@ func TestModelMonitor(t *testing.T) {
 		}
 	})
 	t.Log("\n" + totals.String())
+	if out := os.Getenv("DYNAMOLOCK_RELATION_SAMPLES"); out != "" {
+		var lines []string
+		seen := map[string]bool{}
+		for _, seed := range slices.Sorted(maps.Keys(totals.samples)) {
+			for _, l := range totals.samples[seed] {
+				if !seen[l] {
+					seen[l] = true
+					lines = append(lines, l)
+				}
+			}
+		}
+		if err := os.WriteFile(out, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("relation samples: %d from %d seeds in %s", len(lines), len(totals.samples), out)
+	}
 	if totals.runs > 0 && totals.coreSteps == 0 {
 		t.Error("the monitor checked no core step")
 	}

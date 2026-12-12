@@ -204,9 +204,60 @@ flags (P2 `fenceDecreased`, P3 `resBad`, P5 `lostWrongly`) and P1 over its
 `valid` predicate are read.
 
 The relations are written for this monitor from the correspondence above.
-They are not the definitions of a machine-checked refinement proof (there
-is none yet), so a mistake in them shows as a divergence on correct code,
-not as a hidden failure.
+They are a hand transcription of `R`, `E` and `CmdR` in
+`verification/refinement/DynamoLockRefinement/Relation.lean`, which the
+refinement proof uses. A clause missing from the transcription would not
+show as a divergence on correct code, so it is checked separately, below.
+
+## Checking the monitor's relations against Lean
+
+`scripts/check-monitor-relation.sh` compares the three Go functions with the
+Lean definitions:
+
+1. `DYNAMOLOCK_RELATION_SAMPLES=<file>` makes `TestModelMonitor` write
+   samples (`monitor_relation_test.go`). At each core step the replay
+   evaluates `rCheck` on the state before and after the step, `eCheck` on
+   the event, and `cmdCheck` on the command, against the model client's
+   fields. A sample is one such evaluation: the core state, event or
+   command (every field of the flat Go struct, times with the clock offset
+   added, nonces renamed to the model's), the model client's 31 fields
+   (those of `View` in `Veil.lean`), and the monitor's verdict. The
+   candidate model steps that the monitor rejects are sampled too. For each
+   evaluation the file also holds 31 more, with the view changed in one
+   field at a time, each with the monitor's verdict on the changed view.
+   Per seed, two evaluations are kept per relation, core kind and verdict.
+2. `verification/monitor/RelationCheck.lean` rebuilds the core values and
+   the view from each line, evaluates `R`, `E` and `CmdR` with `decide` in
+   the Lean interpreter, and fails on any line where the verdict differs.
+   It runs in `target/veil`, after `lake build DynamoLockRefinement.Relation`.
+
+The perturbations are what make a missing or misdirected clause visible:
+if the Go code never reads a field the Lean definition reads, the samples
+that change that field disagree. On 24 seeds (`RELATION_SEEDS`, default 24)
+the check reads about 46,000 lines (the number varies by 1 to 2% between
+runs, as the traces do): 14,000 `R` that hold and 14,000 that fail, for
+example, with `C` and `E` in the same proportion as the table of the last
+run printed by the script (`C` holds 9,317 and fails 4,987; `E` holds 10,618
+and fails 449; `R` holds 6,687 and fails 14,282, in the run of
+2026-12-12). Every line agrees. It takes about 20 s for the Go side and 6 s
+for Lean when the refinement is built.
+
+To show the check can fail, one clause was changed in the Go transcription
+(`heldR`: the lease-start comparison `v.stamp == s.LeaseStart+off` replaced
+by `true || ...`, not committed). The monitor still passes with it: no
+replayed step has a lease start that differs. The Lean check fails: 77 of
+46,124 samples disagree with `Relation.lean` (the perturbations of `stamp`
+in `Holding`, `Renewing` and `RenewResolving` states), and the script exits
+with status 1. Reverting the line brings back full agreement.
+
+What the check does not cover: the samples come from the states the
+workload reaches, plus one-field changes of them, not from every pair of
+core state and view. A clause that matters only for a combination of
+fields the runs never produce could be missed. `Relation.lean` also
+demands some things the monitor does not need to check on real runs (a
+record version of at least 1, a nonce of at least 1, `Version + 1 < 2^64`
+for a renewing core); the real runs satisfy them, and no perturbation
+changes the core side, so they are not tested.
 
 ## Exact clocks
 
@@ -229,6 +280,7 @@ scripts/build-veil-oracle.sh                       # about 5 minutes; 30 s to re
 DYNAMOLOCK_MONITOR=1 go test -run TestModelMonitor -v .             # 200 seeds
 DYNAMOLOCK_MONITOR=1 SIM_SEEDS=500 go test -run TestModelMonitor -v .
 DYNAMOLOCK_MONITOR=1 SIM_SEED=17 go test -run TestModelMonitor -v .
+scripts/check-monitor-relation.sh                  # the relations against Lean, ~30 s
 ```
 
 The script builds `target/veil-oracle/ModelCheckerMain` in its own copy of
@@ -296,6 +348,7 @@ checks need a run where the late stamp lets two holders overlap.
   only one.
 - A divergence is a bug in the core, the driver, the simulated store, the
   oracle, or the monitor's relations. The first three are what the test is
-  for; telling them from the last two takes reading the step.
+  for; telling them from the last two takes reading the step. The relations
+  are checked against `Relation.lean` on samples only (see above).
 - The one mutant above shows the monitor catches a lease-start error. It was
   not run against every design flag of the model.

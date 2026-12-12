@@ -260,6 +260,16 @@ outside the core.
 - **Nonces.** The driver passes the model's next nonce, which is fresh and
   non-zero. In a deployment nonces are random and unique (A9), which maps
   injectively onto the model's counter.
+- **The model monitor's relation.** The monitor (`docs/simulation.md`,
+  "Model monitor") carries a hand transcription of `R`, `E` and `CmdR`
+  in Go (`rCheck`, `eCheck`, `cmdCheck`). It is checked against the Lean
+  definitions here, not proved equal: `scripts/check-monitor-relation.sh`
+  evaluates both on about 46,000 samples from 24 seeds, each real
+  evaluation with 31 variants that change one field of the model view, and
+  every verdict agrees. Dropping the lease-start clause from the Go side
+  makes 77 samples disagree. The samples are finite, so a clause that
+  matters only for field combinations the runs never reach is not
+  covered.
 - **`Good`.** Every design flag on, `waitMin` equal to the lease, and (for
   `is_valid_sim`) `holdMax` equal to the hold window.
 
@@ -281,6 +291,7 @@ outside the core.
 ```sh
 python3.12 scripts/check-veil-invariants.py --keep   # once: the Veil module with its invariant, ~19 min
 scripts/check-refinement.sh                         # model-copy check, build, axiom audit, ~1 min warm
+scripts/check-monitor-relation.sh                   # the monitor's R, E, CmdR against Relation.lean, ~30 s
 ```
 
 The workspace is `target/veil`, the copy of the Unveil Veil workspace that
@@ -303,6 +314,8 @@ and its imports.
 - `DynamoLockRefinement/Driver.lean`: `E_readEvent`, `E_casEvent`,
   `RecR_of_slots`, `recordValid_version`: the event the driver builds from
   the store's reply satisfies `E`.
+- `verification/monitor/RelationCheck.lean`: evaluates `R`, `E`, `CmdR` on the
+  monitor's samples (`scripts/check-monitor-relation.sh`).
 - `DynamoLockRefinement/Simulation.lean`: `decide_sim`, the own-write lemmas,
   one lemma per core state, `step_sim` and `is_valid_sim`.
 - `DynamoLockRefinement/Runs.lean`: the joint system `Run`, the frame lemma
