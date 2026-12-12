@@ -23,4 +23,10 @@ open cirello_io.dynamolock.v5.internal.core
 #print axioms DynamoLock.M.step_deadline
 #print axioms DynamoLock.M.step_lease_start
 #print axioms DynamoLock.M.step_acquired
+#print axioms DynamoLock.M.Clocks.holdOk_int
+#print axioms DynamoLock.M.Clocks.holder_acts_before_takeover
+#print axioms DynamoLock.M.isValid_elapsed
+#print axioms DynamoLock.M.mayWrite_elapsed
+#print axioms DynamoLock.M.model_holder_acts_before_takeover
+#print axioms DynamoLock.M.hold_one_ms_past_fails
 end Perennial

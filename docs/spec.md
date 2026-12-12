@@ -160,6 +160,13 @@ holder's last write was sent, and a waiter takes over a full lease after its
 read. With any clock-rate error, or any delay between the check and the
 action it guards, the two windows overlap (section 7, U1).
 
+Evidence: the Veil P1 module proves mutual exclusion in the discrete-clock
+model at every size. `Proof/Clocks.lean` proves, over drifting clocks read
+in whole milliseconds, that the hold window the Go code computes (3.2) is
+short enough that a holder's valid action precedes any takeover. The link
+between the two, that the discrete clock abstracts every real-time run, is
+argued, not proved.
+
 ### P2. Fence monotonicity (unconditional) — V, R, S
 
 If session S2 acquires a key after session S1 did, `S2.fence > S1.fence`.
@@ -285,6 +292,28 @@ for `L` and `δ` in whole milliseconds (`δ` rounded up). The derivation is
 lease-client's (its spec 3.2): the left side bounds, in real time, how long
 after a write is sent its holder may still act; the right side bounds how
 soon after the write lands a waiter can take over.
+
+**Proved (G).** `DynamoLock/Proof/Clocks.lean` (kernel-checked, standard
+axioms only) shows why that inequality is enough, for the fork's own
+`isValid`, `mayWrite` and the `H` that `holdWindow` computes
+(`holdWindow_spec`; `Proof/Core.lean` ties it to the Go `HoldWindow`). A clock
+is any function from real time to local time whose rate stays within
+`[1-ρ, 1+ρ]` (A1), read in whole milliseconds. If the holder's `isValid`
+allowed an action that takes effect at most `δ` after the check (A3), and a
+waiter's `mayWrite` let it take over, then the action took effect before the
+takeover, provided the waiter's timer for the holder's version started no
+earlier than the write was sent (A4/P7). The same file shows the bound is
+tight at its edge: with `L = 10`, `δ = 0`, `ρ = 0`, `H = 8` satisfies the
+inequality and `H = 9` does not, and with `H = 9` a waiter 0.999 ms ahead
+takes over at 9.001 ms while the holder acts at 9.5 ms. This is lease-client's
+`LockCore/Clocks.lean`, restated without Mathlib: real and local time are
+integer ticks of `1/S` ms for an arbitrary resolution `S ≥ 1` (a theorem for
+every `S`, not for one), and `ρ` stays the integer `ppm / 10^6`. The
+limit: the points and clock readings lie on that `1/S` grid, so the proof
+covers every finite grid, not a clock with irrational readings.
+**Not proved:** that the Veil model's single discrete clock, with
+`holdMax = H` and `waitMin = L`, describes every such real-time run. The
+theorem is the inequality that abstraction rests on, not the abstraction.
 
 `Lock.IsExpired()` is `!IsValid`. `Lock.IsAlmostExpired()` and the session
 monitor measure the danger zone against `H`, not `L` **(change)**: the
