@@ -133,18 +133,42 @@ them).
 
 ## What is proved with an SMT solver
 
-Nothing here trusts cvc5's answers: every verification condition above is
-reconstructed and kernel-checked. P1 (mutual exclusion) and P5 (no spurious
-loss) are not proved at every size for this model. lease-client proves them
-for its own model with cvc5's answers trusted (a 95-clause P1 invariant, 2,736
-verification conditions that Lean could not rebuild proofs for in two
-hours). Porting that invariant to shared owner ids is the remaining step for
-them; on the checked instances above they are model-checked only.
+Every verification condition of the fencing invariant above is
+reconstructed and kernel-checked; nothing there trusts cvc5's answers.
+
+**P1 (mutual exclusion) and P5 (no spurious loss) at every size, cvc5
+trusted.** `python3.12 scripts/check-veil-invariants.py --p1` builds
+`Models.DynamoLock.P1`: the same module with lease-client's P1 and P5
+clauses added (`INVARIANTS_P1` in `scripts/veil_spec.py`, 84 clauses beyond
+the 48 above, 132 in all). cvc5 proves all 3,128 verification conditions
+(2,357 s, 31.5 GiB peak, on 2026-12-11), with its answers trusted rather
+than reconstructed. So in every reachable state, for any number of
+sessions, at most one session holds a lease it judges valid, and no session
+concludes it lost a lock held by a write it can know is its own.
+
+The clauses are lease-client's with one change: a response's or a read's
+`Mine` is `shareOwner ∨ sOwner = C`, as in the fencing invariant
+(`read_view`, `conflict_view`). The clauses that name `sOwner = C` as "the
+record is C's" carry over unchanged, because the model's `sOwner` is still
+the model session that wrote the record when sessions share an owner id; no
+session reads it except through `Mine`. Clauses of the same name as one of
+the 48 above are dropped (`p1_clauses` checks the texts agree). As there,
+P1's clauses are guarded by the four settings the Go core uses
+(`holdMax < waitMin`, leases from send times, waiting from read responses,
+resolving by writer) and P5's by `checkWriterOnConflict`, so P2 to P4 still
+hold for every setting.
+
+This is not yet a Lean theorem. lease-client turns the same clauses into one
+by a hand proof in Lean (`LockRefinement/P1/` there; cvc5's proofs could not
+be reconstructed in reasonable time). Porting that proof is the next step;
+until then the run theorems cover P2 to P4 only, and P1 and P5 rest on
+cvc5.
 
 ## Limits
 
 - Model checking is exhaustive only within the instance's bounds. P2, P3
-  and P4 are also proved at every size (above); P1 and P5 are not.
+  and P4 are also proved at every size, kernel-checked (above); P1 and P5
+  are proved at every size with cvc5's answers trusted.
 - The Go core's Lean model (`DynamoLock.M.step`) is proved to refine this
   model's session (`docs/refinement.md`), through a textual copy of the Go
   model that a script, not Lean, checks against the original.

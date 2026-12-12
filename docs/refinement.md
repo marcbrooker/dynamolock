@@ -225,10 +225,11 @@ outside the core.
 ## What is not covered
 
 - **P1 and P5 along runs.** `run_is_valid` takes a run to a reachable model
-  state where the core's valid lease is the model's `valid`, but P1 (and
-  P5) are only model-checked on bounded instances for this model, not
-  proved at every size (`docs/veil-model.md`), so no run theorem for them is
-  stated.
+  state where the core's valid lease is the model's `valid`. P1 and P5
+  hold in every reachable state with cvc5's answers trusted
+  (`check-veil-invariants.py --p1`, `docs/veil-model.md`), but that result
+  is on a separate module (`Models.DynamoLock.P1`) and is not a Lean
+  theorem about `Sys`, so no run theorem for them is stated yet.
 - **Environments the model cannot produce.** A run's environment is the
   model's, which keeps one timed-out write per session. A real network can
   deliver an older timed-out write after a newer one also timed out; the
