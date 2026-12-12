@@ -637,8 +637,11 @@ func (c *Client) createLockItem(opt getLockOptions, item map[string]types.Attrib
 	// call to DynamoDB succeeds
 	lookupTime := time.Now()
 
+	// A released item is free to take whatever its lease says. Otherwise a
+	// missing lease would read as a zero-length one, which any client could
+	// take at once.
 	var parsedLeaseDuration time.Duration
-	if leaseDuration != "" {
+	if leaseDuration != "" || !isReleased {
 		var err error
 		parsedLeaseDuration, err = time.ParseDuration(leaseDuration)
 		if err != nil {

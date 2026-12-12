@@ -94,3 +94,44 @@ func TestIssue56(t *testing.T) {
 		t.Fatal("did not achieve expected count:", count)
 	}
 }
+
+// A lock item without a leaseDuration attribute is not a valid lease. It must
+// not be treated as a zero-length lease that any client can take at once.
+func TestMissingLeaseDurationIsNotTakenAtOnce(t *testing.T) {
+	t.Parallel()
+	const table = "locksMissingLeaseDuration"
+	svc := dynamodb.NewFromConfig(defaultConfig(t))
+	c, err := dynamolock.New(svc, table,
+		dynamolock.WithLeaseDuration(3*time.Second),
+		dynamolock.WithHeartbeatPeriod(100*time.Millisecond),
+		dynamolock.WithOwnerName("TestMissingLeaseDuration"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close(context.Background()) }()
+	_, _ = c.CreateTable(context.Background(), table,
+		dynamolock.WithProvisionedThroughput(&types.ProvisionedThroughput{
+			ReadCapacityUnits:  aws.Int64(100),
+			WriteCapacityUnits: aws.Int64(100),
+		}),
+	)
+	_, err = svc.PutItem(context.Background(), &dynamodb.PutItemInput{
+		TableName: aws.String(table),
+		Item: map[string]types.AttributeValue{
+			"key":                 &types.AttributeValueMemberS{Value: "k"},
+			"ownerName":           &types.AttributeValueMemberS{Value: "someone else"},
+			"recordVersionNumber": &types.AttributeValueMemberS{Value: "1"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	l, err := c.AcquireLock(ctx, "k", dynamolock.WithRefreshPeriod(50*time.Millisecond))
+	if err == nil {
+		_ = l.Close(context.Background())
+		t.Fatal("took a lock item that has no leaseDuration")
+	}
+}
