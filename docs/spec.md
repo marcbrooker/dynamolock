@@ -117,8 +117,11 @@ fenced(guard: (key, owner, fence), items)
   as it was when the condition failed. The driver reports `Conflict` only
   for a `ConditionalCheckFailedException` whose `ALL_OLD` item fails the
   condition (`core.ConditionHolds` is false). An `ALL_OLD` item that
-  satisfies the condition, or a conflict with no item for a non-`Absent`
-  expectation, is reported as `Unknown`.
+  satisfies the condition, or a conflict with no item for an `Absent`
+  expectation, is reported as `Unknown`. This mapping is `core.CasEvent`
+  (and `core.ReadEvent` for reads), proved in Lean to return its model, and
+  `DynamoLockRefinement/Driver.lean` proves the events satisfy the
+  refinement's `E` given DynamoDB's semantics above.
 - `Unknown` means the write may or may not have been applied, now or at
   any later time. It is every error other than a failed condition, unless the
   request certainly did not reach DynamoDB (a request that failed to sign or
@@ -516,13 +519,23 @@ The proofs do not cover, and the system trusts:
 - The Go runtime, the OS clock (A1) and `crypto/rand` (A9, A10).
 - The driver: the exported `Client`, which reads the clock, draws nonces,
   applies timeouts, sends requests and maps their results to core events.
-  It is covered by S and T, not proofs. Every decision is in the core.
+  It is covered by S and T, not proofs. Every decision is in the core. Two
+  of its mappings are proved: `core.ReadEvent` and `core.CasEvent` turn the
+  outcome of a request (found, absent, failed; applied, condition failed
+  with or without an item, other error) into the event, and `core.RecordValid`
+  checks every decoded item (version at least 1, fence at most version,
+  numbers at most 2^63-1). What stays trusted is the code around them in
+  `store.go`: that it reports the right outcome code and decoded record
+  (reading the SDK's result), `strconv` parsing, and that `encode` then
+  `decode` returns the record written (`FuzzDecode`, S).
 - Goose's translation of Go to Lean and Perennial's semantics of it, Lean's
   kernel, and Veil, including its model checker, whose results are not
   kernel-checked.
-- The hypotheses of the refinement (that events reflect what the store
-  returned, that the core's clock is the model's time, fresh nonces), tested
-  by S.
+- The hypotheses of the refinement: that DynamoDB's conditional `PutItem`
+  and consistent `GetItem` behave as in 1.3 (the premises of
+  `E_readEvent` and `E_casEvent`, which prove the driver's events match the
+  store's reply from them), that the core's clock is the model's time, and
+  fresh nonces, tested by S.
 - The link between the Go core's Lean model (Lean 4.36, Perennial) and the
   copy the refinement uses (Lean 4.35, Veil): `scripts/check-model-copy.py`
   checks the copy is the same text over structures with Goose's field

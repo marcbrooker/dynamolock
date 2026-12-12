@@ -519,6 +519,45 @@ theorem ConditionHolds.wp_proof : ConditionHolds.spec (GF := GF) (hG := hG) := f
   core_walk
   core_finish [DynamoLock.M.conditionHolds, DynamoLock.M.cmd, DynamoLock.M.sleepUntil, DynamoLock.M.acquired, DynamoLock.M.released, DynamoLock.M.zSent, DynamoLock.M.zObs, DynamoLock.M.zRecord]
 
+abbrev RecordValid.spec : Prop :=
+  ∀ (r : cirello_io.dynamolock.v5.internal.core.Record),
+    {{ isPkgInit (PROP := IProp GF) pkg }}
+      (App (Val (@! RecordValid)) (Val #r))
+    {{ (ret : Bool), RET #ret; ⌜ret = DynamoLock.M.recordValid r⌝ }}
+
+theorem RecordValid.wp_proof : RecordValid.spec (GF := GF) (hG := hG) := fun r => by
+  have a : uint.Z (W64 1) = 1 := by decide
+  have b : uint.Z (W64 9223372036854775807) = 9223372036854775807 := by decide
+  have c : BitVec.toNat (9223372036854775807 : w64) = 9223372036854775807 := by decide
+  wp_start
+  try wp_auto
+  core_walk
+  all_goals ((iapply HΦ) <;> (ipureintro; subst_vars; simp only [a, b, DynamoLock.M.recordValid, DynamoLock.M.maxWordV] at *; simp only [uint.Z, c] at *; (first | (symm; simp only [Bool.and_eq_true, decide_eq_true_eq]; omega) | (symm; simp only [Bool.and_eq_false_iff, decide_eq_false_iff_not]; omega))))
+
+abbrev ReadEvent.spec : Prop :=
+  ∀ (outcome : w64) (rc : cirello_io.dynamolock.v5.internal.core.Record),
+    {{ isPkgInit (PROP := IProp GF) pkg }}
+      (App (App (Val (@! ReadEvent)) (Val #outcome)) (Val #rc))
+    {{ (ret : cirello_io.dynamolock.v5.internal.core.Event), RET #ret; ⌜ret = DynamoLock.M.readEvent outcome rc⌝ }}
+
+theorem ReadEvent.wp_proof : ReadEvent.spec (GF := GF) (hG := hG) := fun outcome rc => by
+  wp_start
+  try wp_auto
+  core_walk
+  core_finish [DynamoLock.M.readEvent, DynamoLock.M.cmd, DynamoLock.M.sleepUntil, DynamoLock.M.acquired, DynamoLock.M.released, DynamoLock.M.zSent, DynamoLock.M.zObs, DynamoLock.M.zRecord]
+
+abbrev CasEvent.spec : Prop :=
+  ∀ (outcome : w64) (hasExpect : Bool) (expect : w64) (rc : cirello_io.dynamolock.v5.internal.core.Record),
+    {{ isPkgInit (PROP := IProp GF) pkg }}
+      (App (App (App (App (Val (@! CasEvent)) (Val #outcome)) (Val #hasExpect)) (Val #expect)) (Val #rc))
+    {{ (ret : cirello_io.dynamolock.v5.internal.core.Event), RET #ret; ⌜ret = DynamoLock.M.casEvent outcome hasExpect expect rc⌝ }}
+
+theorem CasEvent.wp_proof : CasEvent.spec (GF := GF) (hG := hG) := fun outcome hasExpect expect rc => by
+  wp_start
+  try wp_auto
+  core_walk
+  all_goals ((iapply HΦ) <;> (ipureintro; subst_vars; unfold DynamoLock.M.casEvent DynamoLock.M.putApplied DynamoLock.M.putCheckFailedNoItem DynamoLock.M.putCheckFailedItem; (try generalize DynamoLock.M.conditionHolds hasExpect expect true rc = ch at *); (try generalize (!hasExpect) = ne at *); (simp_all <;> rfl)))
+
 abbrev Fence.spec : Prop :=
   ∀ (s : cirello_io.dynamolock.v5.internal.core.State),
     {{ isPkgInit (PROP := IProp GF) pkg }}

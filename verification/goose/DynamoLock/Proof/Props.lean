@@ -218,5 +218,19 @@ theorem conditionHolds_spec (hasExpect : Bool) (expect : w64) (present : Bool)
   unfold conditionHolds
   cases hasExpect <;> cases present <;> simp
 
+/-! ### The driver's decode check -/
+
+/-- `recordValid` (`core.RecordValid`, run by `decode` on every item) gives the
+facts the refinement's `RecR` needs of a record the core receives: a present
+version is at least 1, and fence is between 1 and version. -/
+theorem recordValid_spec (r : cirello_io.dynamolock.v5.internal.core.Record) :
+    recordValid r = true ↔
+      (1 ≤ r.Owner'.toNat ∧ 1 ≤ r.Fence'.toNat ∧ 1 ≤ r.Version'.toNat ∧
+        r.Fence'.toNat ≤ r.Version'.toNat ∧ r.Owner'.toNat ≤ 2 ^ 63 - 1 ∧
+        r.Fence'.toNat ≤ 2 ^ 63 - 1 ∧ r.Version'.toNat ≤ 2 ^ 63 - 1 ∧ r.Writer'.toNat ≤ 2 ^ 63 - 1) := by
+  have c : BitVec.toNat (9223372036854775807 : w64) = 9223372036854775807 := by decide
+  simp only [recordValid, maxWordV, uint.Z, c, Bool.and_eq_true, decide_eq_true_eq, Int.ofNat_le]
+  omega
+
 end DynamoLock.M
 end Perennial

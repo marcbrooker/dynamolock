@@ -9,8 +9,8 @@ revision `lakefile.toml` pins).
 |---|---|
 | `DynamoLock/Code/...`, `DynamoLock/GeneratedProof/...` | Goose's translation of `internal/core` (generated; `scripts/translate.sh`) |
 | `DynamoLock/Model.lean` | the core as plain Lean functions, one per Go function, following its control flow |
-| `DynamoLock/Proof/Core.lean` | for each of the 41 Go functions, a Hoare triple: the call does not panic and returns its model (generated; `scripts/gen_specs.py`) |
-| `DynamoLock/Proof/Props.lean` | `HoldWindow` is exactly the largest window the spec's inequality allows (3.2), computed without wrapping; `HeartbeatFits` is exactly the rule of section 4; `ConditionHolds` is the store's condition (1.3) |
+| `DynamoLock/Proof/Core.lean` | for each of the 44 Go functions, a Hoare triple: the call does not panic and returns its model (generated; `scripts/gen_specs.py`) |
+| `DynamoLock/Proof/Props.lean` | `HoldWindow` is exactly the largest window the spec's inequality allows (3.2), computed without wrapping; `HeartbeatFits` is exactly the rule of section 4; `ConditionHolds` is the store's condition (1.3); `RecordValid`, the driver's decode check, gives version at least 1 and fence between 1 and version |
 | `DynamoLock/Proof/Step.lean` | one step's guarantees: every write names this client and carries the step's nonce; acquiring writes create fence = version = observed + 1; holder writes keep the fence and write the next version; an acquisition acts only by its deadline, with timers at most a poll away; a holder's lease start is unchanged or the send time of one of its own writes; `Acquired` reports the fence it holds |
 | `DynamoLock/Audit/Axioms.lean` | prints each result's axioms |
 | `DynamoLock/Tactics.lean` | the proof automation for `Proof/Core.lean` |
