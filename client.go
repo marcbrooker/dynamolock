@@ -158,7 +158,8 @@ func WithSortKey(name string, value string) ClientOption {
 }
 
 // WithOwnerName changes the owner linked to the client, and by consequence to
-// locks.
+// locks. If not set, the client uses a random name. If [UnsafeMatchOwnerOnly]
+// is used, the name must be unique to this client: see that option.
 func WithOwnerName(s string) ClientOption {
 	return func(c *Client) { c.ownerName = s }
 }

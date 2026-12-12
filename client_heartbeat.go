@@ -63,9 +63,21 @@ func HeartbeatRetries(retries int, wait time.Duration) SendHeartbeatOption {
 	}
 }
 
-// UnsafeMatchOwnerOnly helps dealing with network transient errors by relying
-// by expanding the heartbeat scope to include the lock owner. If lock owner is
-// globally unique, then this feature is safe to use.
+// UnsafeMatchOwnerOnly makes the heartbeat succeed whenever the stored lock
+// names this client's owner, whatever its record version number. It recovers
+// from a heartbeat that DynamoDB applied but whose response was lost: the
+// client still holds the old version number, so an ordinary heartbeat would
+// fail its condition and report the lock as lost.
+//
+// The condition no longer identifies one acquisition, only one owner name.
+// It is safe only if every client that can write to the lock table has its
+// own owner name, never shared with another client, process or restart: the
+// default, randomly generated owner name qualifies; a name given to
+// [WithOwnerName] that is reused (a host name, a service name, a fixed string)
+// does not. If two clients share an owner name, a delayed heartbeat from one
+// can land on the lock the other has acquired in the meantime and renew its
+// lease on behalf of the first, so that both believe they hold the lock.
+// Leave the option out when the owner name is not unique.
 func UnsafeMatchOwnerOnly() SendHeartbeatOption {
 	return func(o *sendHeartbeatOptions) {
 		o.matchOwnerOnly = true
